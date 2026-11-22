@@ -176,6 +176,8 @@ def book_kaskazi_worker(
         )
     )
 
+    print(f"Organization ID: {organization_id}")
+
     service_code = str(
         request.data.get(
             "service_code",
@@ -219,6 +221,7 @@ def book_kaskazi_worker(
     # =====================================================
 
     if not organization_id:
+        print( "organization_id is required.")
         return JsonResponse(
             {
                 "message":
@@ -228,6 +231,7 @@ def book_kaskazi_worker(
         )
 
     if not service_code:
+        print("service_code is required.")
         return JsonResponse(
             {
                 "message":
@@ -239,7 +243,8 @@ def book_kaskazi_worker(
     if budget_raw in [
         None,
         "",
-    ]:
+    ]: 
+        print("budget is required.")
         return JsonResponse(
             {
                 "message":
@@ -259,6 +264,7 @@ def book_kaskazi_worker(
             raise ValueError()
 
     except Exception:
+        print("Enter a valid budget greater than zero.")
         return JsonResponse(
             {
                 "message":
@@ -268,6 +274,7 @@ def book_kaskazi_worker(
         )
 
     if not scheduled_date:
+        print("scheduled_date is required.")
         return JsonResponse(
             {
                 "message":
@@ -283,6 +290,7 @@ def book_kaskazi_worker(
     )
 
     if not parsed_date:
+        print("scheduled_date must use YYYY-MM-DD.")
         return JsonResponse(
             {
                 "message":
@@ -292,6 +300,7 @@ def book_kaskazi_worker(
         )
 
     if not scheduled_time:
+        print("scheduled_time is required.")
         return JsonResponse(
             {
                 "message":
@@ -307,6 +316,7 @@ def book_kaskazi_worker(
     )
 
     if not parsed_time:
+        print("scheduled_time must use HH:MM.")
         return JsonResponse(
             {
                 "message":
@@ -331,6 +341,7 @@ def book_kaskazi_worker(
         scheduled_datetime <
         timezone.now()
     ):
+        print("Scheduled date and time cannot be in the past.")
         return JsonResponse(
             {
                 "message":
@@ -394,6 +405,7 @@ def book_kaskazi_worker(
         existing_booking = None
 
     if existing_booking:
+        print("This maintenance request already has a Kaskazi booking.")
         return JsonResponse(
             {
                 "message":
@@ -490,6 +502,7 @@ def book_kaskazi_worker(
     )
 
     if not property_location:
+        print("This property does not have a valid location.")
         return JsonResponse(
             {
                 "message":
