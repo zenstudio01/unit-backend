@@ -1,1558 +1,541 @@
-from .common_imports import *
-
-import os
+import hashlib
+import hmac
+import json
+import logging
 import uuid
+from calendar import monthrange
+from decimal import Decimal
+from urllib.parse import quote
+
 import requests
-
-from datetime import timedelta
-from decimal import Decimal, InvalidOperation
-
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.shortcuts import render
 from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes, authentication_classes
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.response import Response
+from unit_app.models import (Organization, OrganizationMembership, SubscriptionPackage,
+                             OrganizationSubscription, SubscriptionPayment)
+
+logger = logging.getLogger(__name__)
+TYPES = {'property_management', 'project_management'}
+CYCLES = {'monthly', 'yearly'}
+BASE = 'https://api.paystack.co/transaction'
+
+class PaymentError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-PAYSTACK_SECRET_KEY = getattr(
-    settings,
-    "PAYSTACK_SECRET_KEY",
-    os.environ.get("PAYSTACK_SECRET_KEY"),
-)
-
-PAYSTACK_CALLBACK_URL = getattr(
-    settings,
-    "PAYSTACK_SUBSCRIPTION_CALLBACK_URL",
-    os.environ.get(
-        "PAYSTACK_SUBSCRIPTION_CALLBACK_URL",
-        "https://yourdomain.com/api/subscriptions/callback/",
-    ),
-)
-
-PAYSTACK_INITIALIZE_URL = (
-    "https://api.paystack.co/transaction/initialize"
-)
-
-PAYSTACK_VERIFY_URL = (
-    "https://api.paystack.co/transaction/verify"
-)
-
-VALID_BILLING_CYCLES = {
-    "monthly",
-    "yearly",
-}
-
-SUBSCRIPTION_MANAGEMENT_ROLES = {
-    "owner",
-    "admin",
-    "property_manager",
-}
+def fail(message, status=400):
+    return Response({'success': False, 'message': str(message)}, status=status)
 
 
-# ============================================================
-# HELPERS
-# ============================================================
-
-def get_company_membership(user, company_id):
-    """
-    Return the user's active membership in a company.
-    """
-
-    return (
-        CompanyStaff.objects
-        .select_related(
-            "company",
-            "user",
-        )
-        .filter(
-            user=user,
-            company_id=company_id,
-            is_active=True,
-        )
-        .first()
-    )
+def category(value):
+    if value not in TYPES:
+        raise PaymentError('Invalid package type.')
+    return value
 
 
-def can_manage_company_subscription(membership):
-    return (
-        membership is not None
-        and membership.role
-        in SUBSCRIPTION_MANAGEMENT_ROLES
-    )
+def positive_id(value):
+    try:
+        if isinstance(value, bool) or not str(value).isdigit() or int(value) < 1:
+            raise ValueError
+        return int(value)
+    except (ValueError, TypeError):
+        raise PaymentError('A valid organization or package ID is required.')
+
+
+def membership(user, organization_id):
+    member = OrganizationMembership.objects.select_related('organization', 'primary_role').filter(
+        user=user, organization_id=organization_id, is_active=True).first()
+    if not member:
+        raise PaymentError('You do not have access to this organization.', 403)
+    return member
+
+
+def require_manager(member, package_type):
+    allowed = {'organization_owner', 'organization_admin',
+               'project_manager' if package_type == 'project_management' else 'property_manager'}
+    roles = set(member.roles.filter(organization_id=member.organization_id).values_list('name', flat=True))
+    if member.primary_role and member.primary_role.organization_id == member.organization_id:
+        roles.add(member.primary_role.name)
+    if not roles.intersection(allowed):
+        raise PaymentError('You cannot manage this subscription.', 403)
+
+
+def iso(value):
+    return value.isoformat() if value else None
 
 
 def serialize_package(package):
     return {
         "id": package.id,
+        "code": package.code,
         "name": package.name,
         "description": package.description,
-        "monthly_price": float(
-            package.monthly_price
+        "package_type": package.package_type,
+
+        # Pricing
+        "monthly_price": str(package.monthly_price),
+        "yearly_price": str(package.yearly_price),
+        "yearly_savings": str(package.yearly_savings),
+        "yearly_discount_percentage": str(
+            package.yearly_discount_percentage
         ),
-        "yearly_price": float(
-            package.yearly_price
-        ),
-        "month_days": package.month_days,
-        "year_days": package.year_days,
-        "number_of_units": (
-            package.number_of_units
-        ),
-        "mpesa_daraja": (
-            package.mpesa_daraja
-        ),
-        "email_notifications": (
-            package.email_notifications
-        ),
-        "logs_duration": (
-            package.logs_duration
-        ),
-        "created_at": (
-            package.created_at.isoformat()
-            if package.created_at
-            else None
-        ),
-        "updated_at": (
-            package.updated_at.isoformat()
-            if package.updated_at
-            else None
-        ),
+
+        "is_custom_pricing": package.is_custom_pricing,
+        "is_recommended": package.is_recommended,
+
+        # Shared limits
+        "max_users": package.max_users,
+
+        # Property management limits
+        "max_properties": package.max_properties,
+        "max_units": package.max_units,
+        "max_portfolios": package.max_portfolios,
+
+        # Project management limits
+        "max_projects": package.max_projects,
+        "max_workforce": package.max_workforce,
+
+        # Property management features
+        "has_maintenance": package.has_maintenance,
+        "has_kaskazi_integration": package.has_kaskazi_integration,
+        "has_owner_portal": package.has_owner_portal,
+        "has_tenant_portal": package.has_tenant_portal,
+
+        # Project management features
+        "has_project_planning": package.has_project_planning,
+        "has_task_management": package.has_task_management,
+        "has_milestones": package.has_milestones,
+        "has_site_diary": package.has_site_diary,
+        "has_project_schedules": package.has_project_schedules,
+        "has_boq": package.has_boq,
+        "has_expense_management": package.has_expense_management,
+        "has_procurement": package.has_procurement,
+        "has_workforce_management": package.has_workforce_management,
+        "has_risk_management": package.has_risk_management,
+        "has_stakeholder_management": package.has_stakeholder_management,
+        "has_quality_control": package.has_quality_control,
+        "has_document_management": package.has_document_management,
+        "has_project_closeout": package.has_project_closeout,
+        "has_off_plan_sales": package.has_off_plan_sales,
+        "has_project_reports": package.has_project_reports,
+
+        # Shared features
+        "has_financial_reports": package.has_financial_reports,
+        "has_advanced_reports": package.has_advanced_reports,
+        "has_api_access": package.has_api_access,
+        "has_priority_support": package.has_priority_support,
+
+        # Configuration
+        "is_active": package.is_active,
+        "sort_order": package.sort_order,
     }
 
 
 def serialize_subscription(subscription):
+
+    if subscription is None:
+        return None
+
+    def format_datetime(value):
+        return value.isoformat() if value else None
+
+    def format_date(value):
+        return value.strftime("%d %b %Y") if value else None
+
     return {
         "id": subscription.id,
-        "company": {
-            "id": subscription.company_id,
-            "name": subscription.company.name,
-        },
+
+        "organization_id": subscription.organization_id,
+
+        "package_type": subscription.package_type,
+
         "package": serialize_package(
             subscription.package
         ),
-        "billing_cycle": (
-            subscription.billing_cycle
+
+        "status": subscription.effective_status,
+
+        "billing_cycle": subscription.billing_cycle,
+
+        "is_active": subscription.is_active_subscription,
+
+        "is_expired": subscription.is_expired,
+
+        "days_remaining": subscription.days_remaining,
+
+        "trial_start": format_datetime(
+            subscription.trial_start
         ),
-        "start_date": (
-            subscription.start_date.isoformat()
-            if subscription.start_date
-            else None
+
+        "trial_end": format_datetime(
+            subscription.trial_end
         ),
-        "end_date": (
-            subscription.end_date.isoformat()
-            if subscription.end_date
-            else None
+
+        "trial_end_display": format_date(
+            subscription.trial_end
         ),
-        "is_active": subscription.is_active,
-        "is_expired": (
-            subscription.end_date
-            < timezone.now()
-            if subscription.end_date
-            else True
+
+        "current_period_start": format_datetime(
+            subscription.current_period_start
         ),
+
+        "current_period_end": format_datetime(
+            subscription.current_period_end
+        ),
+
+        "current_period_end_display": format_date(
+            subscription.current_period_end
+        ),
+
+        "auto_renew": subscription.auto_renew,
     }
 
 
-def get_package_amount(
-    package,
-    billing_cycle,
-):
-    if billing_cycle == "monthly":
-        return package.monthly_price
-
-    if billing_cycle == "yearly":
-        return package.yearly_price
-
-    return None
+def paystack_headers():
+    key = os.environ.get("PAYSTACK_SECRET_KEY")
+    if not key:
+        raise PaymentError('Paystack is not configured.', 503)
+    return {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
 
 
-def get_subscription_expiry(
-    package,
-    billing_cycle,
-    start_date=None,
-):
-    start_date = (
-        start_date or timezone.now()
-    )
-
-    if billing_cycle == "monthly":
-        return start_date + timedelta(
-            days=package.month_days
-        )
-
-    return start_date + timedelta(
-        days=package.year_days
-    )
-
-
-def get_paystack_headers():
-    return {
-        "Authorization": (
-            f"Bearer {PAYSTACK_SECRET_KEY}"
-        ),
-        "Content-Type": "application/json",
-    }
-
-
-def safe_send_push_notification(
-    user,
-    title,
-    body,
-    data=None,
-):
-    expo_token = getattr(
-        user,
-        "expo_token",
-        None,
-    )
-
-    if not expo_token:
-        return False
-
+def gateway(method, url, **kwargs):
     try:
-        send_push_notification(
-            expo_token,
-            title=title,
-            body=body,
-            data=data or {},
-        )
-
-        return True
-
-    except Exception as error:
-        print(
-            "SUBSCRIPTION PUSH ERROR:",
-            str(error),
-        )
-
-        return False
-
-
-def verify_paystack_transaction(reference):
-    """
-    Verify a transaction with Paystack.
-
-    Returns:
-        tuple:
-            transaction_data, error_message
-    """
-
-    if not PAYSTACK_SECRET_KEY:
-        return (
-            None,
-            "Paystack secret key is not configured.",
-        )
-
-    try:
-        response = requests.get(
-            f"{PAYSTACK_VERIFY_URL}/{reference}",
-            headers=get_paystack_headers(),
-            timeout=30,
-        )
-
-    except requests.RequestException as error:
-        return (
-            None,
-            f"Unable to connect to Paystack: {error}",
-        )
-
-    try:
+        response = requests.request(method, url, headers=paystack_headers(), timeout=30, **kwargs)
         result = response.json()
-
-    except ValueError:
-        return (
-            None,
-            "Paystack returned an invalid response.",
-        )
-
-    if response.status_code != 200:
-        return (
-            None,
-            result.get(
-                "message",
-                "Paystack verification failed.",
-            ),
-        )
-
-    if not result.get("status"):
-        return (
-            None,
-            result.get(
-                "message",
-                "Transaction verification failed.",
-            ),
-        )
-
-    transaction_data = result.get("data")
-
-    if not transaction_data:
-        return (
-            None,
-            "Paystack transaction data is missing.",
-        )
-
-    return transaction_data, None
+    except (requests.RequestException, ValueError):
+        raise PaymentError('Unable to confirm Paystack response. Please retry.', 502)
+    if not isinstance(result, dict) or not response.ok or result.get('status') is not True or not isinstance(result.get('data'), dict):
+        raise PaymentError('Paystack could not process the request.', 502)
+    return result['data']
 
 
-def activate_company_subscription(
-    payment,
-    transaction,
-):
-    """
-    Safely mark a payment as successful and activate
-    the company's subscription.
+def period_end(start, cycle):
+    months = 1 if cycle == 'monthly' else 12
+    year, month = divmod(start.year * 12 + start.month - 1 + months, 12)
+    month += 1
+    return start.replace(year=year, month=month, day=min(start.day, monthrange(year, month)[1]))
 
-    This function must be called inside transaction.atomic().
-    """
-
-    package = payment.package
-    company = payment.company
-
-    billing_cycle = payment.billing_cycle
-
-    start_date = timezone.now()
-
-    # When extending the same package and billing cycle,
-    # start from the current subscription's expiry date.
-    current_subscription = (
-        Subscription.objects
-        .select_for_update()
-        .filter(company=company)
-        .first()
-    )
-
-    if (
-        current_subscription
-        and current_subscription.is_active
-        and current_subscription.end_date
-        and current_subscription.end_date
-        > timezone.now()
-        and current_subscription.package_id
-        == package.id
-        and current_subscription.billing_cycle
-        == billing_cycle
-    ):
-        start_date = (
-            current_subscription.end_date
-        )
-
-    expiry_date = get_subscription_expiry(
-        package,
-        billing_cycle,
-        start_date,
-    )
-
-    subscription, created = (
-        Subscription.objects.update_or_create(
-            company=company,
-            defaults={
-                "package": package,
-                "billing_cycle": billing_cycle,
-                "start_date": start_date,
-                "end_date": expiry_date,
-                "is_active": True,
-            },
-        )
-    )
-
-    payment.status = "success"
-    payment.paid_at = timezone.now()
-    payment.gateway_response = (
-        transaction.get(
-            "gateway_response"
-        )
-    )
-    payment.channel = transaction.get(
-        "channel"
-    )
-    payment.currency = transaction.get(
-        "currency",
-        payment.currency,
-    )
-    payment.paystack_transaction_id = (
-        transaction.get("id")
-    )
-
-    payment.save(
-        update_fields=[
-            "status",
-            "paid_at",
-            "gateway_response",
-            "channel",
-            "currency",
-            "paystack_transaction_id",
-            "updated_at",
-        ]
-    )
-
-    return subscription, created
-
-
-# ============================================================
-# GET PACKAGES
-# ============================================================
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_packages(request):
-    try:
-        packages = (
-            Package.objects
-            .filter(is_active=True)
-            .order_by("monthly_price")
-        )
 
-        data = [
-            serialize_package(package)
-            for package in packages
-        ]
+    package_type = request.query_params.get(
+        "package_type",
+        "property_management",
+    )
 
-        return Response(
-            {
-                "success": True,
-                "count": len(data),
-                "packages": data,
-            },
-            status=status.HTTP_200_OK,
-        )
+    valid_package_types = [
+        "property_management",
+        "project_management",
+    ]
 
-    except Exception as error:
-        print(
-            "GET PACKAGES ERROR:",
-            str(error),
-        )
-
+    if package_type not in valid_package_types:
         return Response(
             {
                 "success": False,
-                "message": (
-                    "An error occurred while retrieving "
-                    "subscription packages."
-                ),
-                "error": str(error),
+                "message": "Invalid package type.",
             },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status=400,
         )
 
+    packages = SubscriptionPackage.objects.filter(
+        package_type=package_type,
+        is_active=True,
+    ).order_by(
+        "sort_order",
+        "monthly_price",
+    )
 
-# ============================================================
-# GET COMPANY SUBSCRIPTION
-# ============================================================
+    packages_data = [
+        serialize_package(package)
+        for package in packages
+    ]
+
+    return Response(
+        {
+            "success": True,
+            "package_type": package_type,
+            "count": len(packages_data),
+            "packages": packages_data,
+        },
+        status=200,
+    )
+
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_company_subscription(request):
-    try:
-        company_id = request.GET.get(
-            "company_id"
-        )
 
-        if not company_id:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Company is required.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        membership = get_company_membership(
-            request.user,
-            company_id,
-        )
-
-        if not membership:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "You do not have access to "
-                        "this company."
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        subscription = (
-            Subscription.objects
-            .select_related(
-                "company",
-                "package",
-            )
-            .filter(
-                company_id=company_id
-            )
-            .first()
-        )
-
-        if not subscription:
-            return Response(
-                {
-                    "success": True,
-                    "has_subscription": False,
-                    "subscription": None,
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        if (
-            subscription.end_date
-            and subscription.end_date
-            <= timezone.now()
-            and subscription.is_active
-        ):
-            subscription.is_active = False
-
-            subscription.save(
-                update_fields=[
-                    "is_active",
-                ]
-            )
-
-        return Response(
-            {
-                "success": True,
-                "has_subscription": True,
-                "subscription": (
-                    serialize_subscription(
-                        subscription
-                    )
-                ),
-            },
-            status=status.HTTP_200_OK,
-        )
-
-    except Exception as error:
-        print(
-            "GET COMPANY SUBSCRIPTION ERROR:",
-            str(error),
-        )
-
-        return Response(
-            {
-                "success": False,
-                "message": (
-                    "An error occurred while retrieving "
-                    "the company subscription."
-                ),
-                "error": str(error),
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-
-# ============================================================
-# INITIALIZE PAYSTACK SUBSCRIPTION PAYMENT
-# ============================================================
-
-@api_view(["POST"])
-@permission_classes([IsAuthenticated])
-def property_manager_subscribe_plan(request):
-    try:
-        company_id = request.data.get(
-            "company_id"
-        )
-
-        package_id = request.data.get(
-            "package_id"
-        )
-
-        billing_cycle = str(
-            request.data.get(
-                "billing_cycle",
-                "monthly",
-            )
-        ).strip().lower()
-
-        email = str(
-            request.data.get(
-                "email",
-                request.user.email,
-            )
-        ).strip().lower()
-
-        if not PAYSTACK_SECRET_KEY:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Paystack has not been configured."
-                    ),
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
-        if not company_id:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Company is required.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not package_id:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Package is required.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not email:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "A payment email is required."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            billing_cycle
-            not in VALID_BILLING_CYCLES
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Billing cycle must be monthly "
-                        "or yearly."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        membership = get_company_membership(
-            request.user,
-            company_id,
-        )
-
-        if not can_manage_company_subscription(
-            membership
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "You do not have permission to "
-                        "manage this company's subscription."
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        package = (
-            Package.objects
-            .filter(
-                id=package_id,
-                is_active=True,
-            )
-            .first()
-        )
-
-        if not package:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Package was not found or "
-                        "is not active."
-                    ),
-                },
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        amount = get_package_amount(
-            package,
-            billing_cycle,
-        )
-
-        if (
-            amount is None
-            or amount <= Decimal("0.00")
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "The selected package has an "
-                        "invalid price."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        internal_reference = (
-            f"SUB-{company_id}-"
-            f"{uuid.uuid4().hex[:16].upper()}"
-        )
-
-        payload = {
-            "email": email,
-            "amount": int(
-                amount * Decimal("100")
-            ),
-            "currency": "KES",
-            "reference": internal_reference,
-            "callback_url": (
-                PAYSTACK_CALLBACK_URL
-            ),
-            "metadata": {
-                "payment_type": (
-                    "company_subscription"
-                ),
-                "user_id": request.user.id,
-                "company_id": int(company_id),
-                "package_id": package.id,
-                "billing_cycle": billing_cycle,
-                "custom_fields": [
-                    {
-                        "display_name": "Company",
-                        "variable_name": (
-                            "company_name"
-                        ),
-                        "value": (
-                            membership.company.name
-                        ),
-                    },
-                    {
-                        "display_name": "Package",
-                        "variable_name": (
-                            "package_name"
-                        ),
-                        "value": package.name,
-                    },
-                    {
-                        "display_name": (
-                            "Billing cycle"
-                        ),
-                        "variable_name": (
-                            "billing_cycle"
-                        ),
-                        "value": billing_cycle,
-                    },
-                ],
-            },
-        }
-
-        try:
-            paystack_response = requests.post(
-                PAYSTACK_INITIALIZE_URL,
-                json=payload,
-                headers=get_paystack_headers(),
-                timeout=30,
-            )
-
-        except requests.RequestException as error:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Unable to connect to Paystack."
-                    ),
-                    "error": str(error),
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-
-        try:
-            paystack_data = (
-                paystack_response.json()
-            )
-
-        except ValueError:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Paystack returned an invalid "
-                        "response."
-                    ),
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-
-        if (
-            paystack_response.status_code != 200
-            or not paystack_data.get("status")
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": paystack_data.get(
-                        "message",
-                        "Unable to initialize payment.",
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        transaction_data = paystack_data.get(
-            "data",
-            {},
-        )
-
-        reference = transaction_data.get(
-            "reference"
-        )
-
-        authorization_url = (
-            transaction_data.get(
-                "authorization_url"
-            )
-        )
-
-        access_code = transaction_data.get(
-            "access_code"
-        )
-
-        if (
-            not reference
-            or not authorization_url
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Paystack did not return complete "
-                        "payment information."
-                    ),
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-
-        payment = (
-            SubscriptionPayment.objects.create(
-                user=request.user,
-                company=membership.company,
-                package=package,
-                billing_cycle=billing_cycle,
-                email=email,
-                amount=amount,
-                currency="KES",
-                reference=reference,
-                access_code=access_code,
-                payment_method="paystack",
-                status="pending",
-            )
-        )
-
-        return Response(
-            {
-                "success": True,
-                "message": (
-                    "Subscription payment initialized."
-                ),
-                "payment": {
-                    "id": payment.id,
-                    "company_id": (
-                        payment.company_id
-                    ),
-                    "package_id": (
-                        payment.package_id
-                    ),
-                    "billing_cycle": (
-                        payment.billing_cycle
-                    ),
-                    "amount": float(
-                        payment.amount
-                    ),
-                    "currency": (
-                        payment.currency
-                    ),
-                    "reference": (
-                        payment.reference
-                    ),
-                    "authorization_url": (
-                        authorization_url
-                    ),
-                    "access_code": access_code,
-                    "status": payment.status,
-                },
-            },
-            status=status.HTTP_201_CREATED,
-        )
-
-    except Exception as error:
-        print(
-            "INITIALIZE SUBSCRIPTION ERROR:",
-            str(error),
-        )
-
-        return Response(
-            {
-                "success": False,
-                "message": (
-                    "An error occurred while initializing "
-                    "the subscription payment."
-                ),
-                "error": str(error),
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-
-# ============================================================
-# VERIFY SUBSCRIPTION PAYMENT
-# ============================================================
-
-@api_view(["GET"])
-@permission_classes([IsAuthenticated])
-def property_manager_verify_subscription(
-    request,
-    reference,
-):
-    try:
-        payment = (
-            SubscriptionPayment.objects
-            .select_related(
-                "company",
-                "package",
-                "user",
-            )
-            .filter(
-                reference=reference,
-            )
-            .first()
-        )
-
-        if not payment:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Subscription payment record "
-                        "was not found."
-                    ),
-                },
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        membership = get_company_membership(
-            request.user,
-            payment.company_id,
-        )
-
-        if not membership:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "You do not have access to "
-                        "this payment."
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        if payment.status == "success":
-            subscription = (
-                Subscription.objects
-                .select_related(
-                    "company",
-                    "package",
-                )
-                .filter(
-                    company=payment.company
-                )
-                .first()
-            )
-
-            return Response(
-                {
-                    "success": True,
-                    "message": (
-                        "Payment was already processed."
-                    ),
-                    "payment_status": (
-                        payment.status
-                    ),
-                    "subscription": (
-                        serialize_subscription(
-                            subscription
-                        )
-                        if subscription
-                        else None
-                    ),
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        transaction_data, error = (
-            verify_paystack_transaction(
-                reference
-            )
-        )
-
-        if error:
-            return Response(
-                {
-                    "success": False,
-                    "message": error,
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            transaction_data.get("status")
-            != "success"
-        ):
-            payment.status = "failed"
-
-            payment.gateway_response = (
-                transaction_data.get(
-                    "gateway_response"
-                )
-            )
-
-            payment.save(
-                update_fields=[
-                    "status",
-                    "gateway_response",
-                    "updated_at",
-                ]
-            )
-
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "The payment was not successful."
-                    ),
-                    "payment_status": (
-                        transaction_data.get(
-                            "status"
-                        )
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        expected_amount = int(
-            payment.amount
-            * Decimal("100")
-        )
-
-        paid_amount = transaction_data.get(
-            "amount"
-        )
-
-        if paid_amount != expected_amount:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "The amount received does not match "
-                        "the subscription payment."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            transaction_data.get("currency")
-            != payment.currency
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "The payment currency does not "
-                        "match the expected currency."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        metadata = (
-            transaction_data.get(
-                "metadata"
-            )
-            or {}
-        )
-
-        try:
-            metadata_company_id = int(
-                metadata.get("company_id")
-            )
-
-            metadata_package_id = int(
-                metadata.get("package_id")
-            )
-
-        except (
-            TypeError,
-            ValueError,
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Payment metadata is invalid."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            metadata_company_id
-            != payment.company_id
-            or metadata_package_id
-            != payment.package_id
-            or metadata.get("billing_cycle")
-            != payment.billing_cycle
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Payment metadata does not match "
-                        "the subscription request."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        with transaction.atomic():
-            locked_payment = (
-                SubscriptionPayment.objects
-                .select_for_update()
-                .select_related(
-                    "company",
-                    "package",
-                    "user",
-                )
-                .get(id=payment.id)
-            )
-
-            if (
-                locked_payment.status
-                == "success"
-            ):
-                subscription = (
-                    Subscription.objects
-                    .select_related(
-                        "company",
-                        "package",
-                    )
-                    .get(
-                        company=
-                        locked_payment.company
-                    )
-                )
-
-            else:
-                subscription, _ = (
-                    activate_company_subscription(
-                        locked_payment,
-                        transaction_data,
-                    )
-                )
-
-                Notification.objects.create(
-                    user=locked_payment.user,
-                    company=(
-                        locked_payment.company
-                    ),
-                    title=(
-                        "Subscription Activated"
-                    ),
-                    message=(
-                        f"The {locked_payment.package.name} "
-                        f"subscription for "
-                        f"{locked_payment.company.name} "
-                        f"has been activated successfully."
-                    ),
-                    notification_type=(
-                        "subscription"
-                    ),
-                    data={
-                        "company_id": (
-                            locked_payment.company_id
-                        ),
-                        "subscription_id": (
-                            subscription.id
-                        ),
-                        "package_id": (
-                            locked_payment.package_id
-                        ),
-                    },
-                )
-
-        notification_sent = (
-            safe_send_push_notification(
-                payment.user,
-                title="Subscription Activated",
-                body=(
-                    f"The {payment.package.name} "
-                    f"subscription for "
-                    f"{payment.company.name} "
-                    f"is now active."
-                ),
-                data={
-                    "screen": "Subscription",
-                    "company_id": str(
-                        payment.company_id
-                    ),
-                    "subscription_id": str(
-                        subscription.id
-                    ),
-                },
-            )
-        )
-
-        return Response(
-            {
-                "success": True,
-                "message": (
-                    "Payment verified and subscription "
-                    "activated successfully."
-                ),
-                "notification_sent": (
-                    notification_sent
-                ),
-                "subscription": (
-                    serialize_subscription(
-                        subscription
-                    )
-                ),
-            },
-            status=status.HTTP_200_OK,
-        )
-
-    except Exception as error:
-        print(
-            "VERIFY SUBSCRIPTION ERROR:",
-            str(error),
-        )
-
-        return Response(
-            {
-                "success": False,
-                "message": (
-                    "An error occurred while verifying "
-                    "the subscription payment."
-                ),
-                "error": str(error),
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-
-# ============================================================
-# PAYSTACK CALLBACK
-# ============================================================
-
-@api_view(["GET"])
-@permission_classes([AllowAny])
-def property_manager_subscription_callback(
-    request,
-):
-    reference = request.GET.get(
-        "reference"
+    organization_id = request.query_params.get(
+        "organization_id"
     )
 
-    if not reference:
-        return render(
-            request,
-            "subscription/payment_failed.html",
+    package_type = request.query_params.get(
+        "package_type",
+        "property_management",
+    )
+
+    if not organization_id:
+        return Response(
             {
-                "message": (
-                    "Payment reference is missing."
-                ),
+                "success": False,
+                "message": "Organization ID is required.",
             },
             status=400,
         )
 
     try:
-        payment = (
-            SubscriptionPayment.objects
-            .select_related(
-                "company",
-                "package",
-                "user",
-            )
-            .filter(
-                reference=reference
-            )
-            .first()
+        organization_id = int(organization_id)
+
+        if organization_id <= 0:
+            raise ValueError
+
+    except (TypeError, ValueError):
+        return Response(
+            {
+                "success": False,
+                "message": "Invalid organization ID.",
+            },
+            status=400,
         )
 
-        if not payment:
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "Payment record was not found."
-                    ),
-                    "reference": reference,
-                },
-                status=404,
-            )
-
-        transaction_data, error = (
-            verify_paystack_transaction(
-                reference
-            )
+    if package_type not in [
+        "property_management",
+        "project_management",
+    ]:
+        return Response(
+            {
+                "success": False,
+                "message": "Invalid package type.",
+            },
+            status=400,
         )
 
-        if error:
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": error,
-                    "reference": reference,
-                },
-                status=400,
-            )
+    # Verify organization membership
+    membership = OrganizationMembership.objects.filter(
+        organization_id=organization_id,
+        user=request.user,
+        is_active=True,
+    ).first()
 
-        if (
-            transaction_data.get("status")
-            != "success"
-        ):
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "The payment was not successful."
-                    ),
-                    "reference": reference,
-                },
-                status=400,
-            )
-
-        expected_amount = int(
-            payment.amount
-            * Decimal("100")
+    if not membership:
+        return Response(
+            {
+                "success": False,
+                "message": "You do not have access to this organization.",
+            },
+            status=403,
         )
 
-        if (
-            transaction_data.get("amount")
-            != expected_amount
-        ):
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "The paid amount does not match "
-                        "the expected subscription amount."
-                    ),
-                    "reference": reference,
-                },
-                status=400,
-            )
-
-        if (
-            transaction_data.get("currency")
-            != payment.currency
-        ):
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "The payment currency does not "
-                        "match."
-                    ),
-                    "reference": reference,
-                },
-                status=400,
-            )
-
-        metadata = (
-            transaction_data.get(
-                "metadata"
-            )
-            or {}
+    subscription = (
+        OrganizationSubscription.objects
+        .select_related("package", "organization")
+        .filter(
+            organization_id=organization_id,
+            package_type=package_type,
         )
+        .first()
+    )
 
+    return Response(
+        {
+            "success": True,
+            "package_type": package_type,
+            "has_subscription": subscription is not None,
+            "subscription": serialize_subscription(
+                subscription
+            ),
+        },
+        status=200,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def property_manager_subscribe_plan(request):
+    try:
+        org_id = positive_id(request.data.get('organization_id'))
+        package_id = positive_id(request.data.get('package_id'))
+        kind = category(request.data.get('package_type', 'property_management'))
+        cycle = request.data.get('billing_cycle', 'monthly')
+        if cycle not in CYCLES:
+            raise PaymentError('Invalid billing cycle.')
+        member = membership(request.user, org_id)
+        require_manager(member, kind)
+        email = str(request.data.get('email') or request.user.email or '').strip()
         try:
-            metadata_company_id = int(
-                metadata.get("company_id")
-            )
-
-            metadata_package_id = int(
-                metadata.get("package_id")
-            )
-
-        except (
-            TypeError,
-            ValueError,
-        ):
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "The transaction metadata "
-                        "is invalid."
-                    ),
-                    "reference": reference,
-                },
-                status=400,
-            )
-
-        if (
-            metadata_company_id
-            != payment.company_id
-            or metadata_package_id
-            != payment.package_id
-            or metadata.get("billing_cycle")
-            != payment.billing_cycle
-        ):
-            return render(
-                request,
-                "subscription/payment_failed.html",
-                {
-                    "message": (
-                        "The transaction details do not "
-                        "match the subscription request."
-                    ),
-                    "reference": reference,
-                },
-                status=400,
-            )
-
-        created_subscription = False
-
+            validate_email(email)
+        except ValidationError:
+            raise PaymentError('A valid payment email is required.')
+        paystack_headers()
+        callback = os.environ.get("PAYSTACK_SUBSCRIPTION_CALLBACK_URL")
+        if not callback.startswith('https://'):
+            raise PaymentError('HTTPS payment callback is not configured.', 503)
         with transaction.atomic():
-            locked_payment = (
-                SubscriptionPayment.objects
-                .select_for_update()
-                .select_related(
-                    "company",
-                    "package",
-                    "user",
-                )
-                .get(id=payment.id)
-            )
+            Organization.objects.select_for_update().get(pk=org_id)
+            package = SubscriptionPackage.objects.filter(pk=package_id, package_type=kind, is_active=True).first()
+            if not package:
+                raise PaymentError('Package not found.', 404)
+            if package.is_custom_pricing or package.code in {'enterprise', 'project_enterprise'}:
+                raise PaymentError('Contact sales for custom pricing.')
+            amount = package.get_price(cycle)
+            if amount <= Decimal('0'):
+                raise PaymentError('Invalid package price.')
+            sub, _ = OrganizationSubscription.objects.get_or_create(organization_id=org_id, package_type=kind,
+                defaults={'package': package, 'status': 'expired', 'billing_cycle': cycle, 'auto_renew': False})
+            if sub.status == 'suspended':
+                raise PaymentError('Contact support about your suspended subscription.', 403)
+            reference = f'SUB-{org_id}-{uuid.uuid4().hex}'
+            metadata = {'payment_type': 'organization_subscription', 'organization_id': org_id,
+                        'package_id': package.id, 'package_type': kind, 'billing_cycle': cycle,
+                        'user_id': request.user.id}
+            payment = SubscriptionPayment.objects.create(organization_id=org_id, subscription=sub,
+                package=package, package_type=kind, amount=amount, currency='KES', billing_cycle=cycle,
+                payment_method='paystack', payment_reference=reference, status='pending',
+                package_snapshot=serialize_package(package), metadata=metadata)
+        data = gateway('POST', f'{BASE}/initialize', json={'email': email, 'amount': int(amount * 100),
+            'currency': 'KES', 'reference': reference, 'callback_url': callback, 'metadata': metadata})
+        if data.get('reference') != reference or not str(data.get('authorization_url', '')).startswith('https://checkout.paystack.com/'):
+            raise PaymentError('Invalid checkout response.', 502)
+        return Response({'success': True, 'reference': reference, 'authorization_url': data['authorization_url'],
+                         'access_code': data.get('access_code'), 'payment': {'id': payment.id,
+                         'amount': str(amount), 'currency': 'KES', 'status': 'pending', 'package_type': kind}}, status=201)
+    except PaymentError as exc:
+        return fail(exc, exc.status)
 
-            if (
-                locked_payment.status
-                == "success"
-            ):
-                subscription = (
-                    Subscription.objects
-                    .select_related(
-                        "company",
-                        "package",
-                    )
-                    .filter(
-                        company=
-                        locked_payment.company
-                    )
-                    .first()
-                )
 
-            else:
-                subscription, created_subscription = (
-                    activate_company_subscription(
-                        locked_payment,
-                        transaction_data,
-                    )
-                )
+def get_payment(reference):
+    payment = SubscriptionPayment.objects.filter(payment_reference=reference, payment_method='paystack').first()
+    if not payment:
+        raise PaymentError('Payment not found.', 404)
+    return payment
 
-                Notification.objects.create(
-                    user=locked_payment.user,
-                    company=(
-                        locked_payment.company
-                    ),
-                    title=(
-                        "Subscription Activated"
-                    ),
-                    message=(
-                        f"The "
-                        f"{locked_payment.package.name} "
-                        f"subscription for "
-                        f"{locked_payment.company.name} "
-                        f"has been activated successfully."
-                    ),
-                    notification_type=(
-                        "subscription"
-                    ),
-                    data={
-                        "company_id": (
-                            locked_payment.company_id
-                        ),
-                        "subscription_id": (
-                            subscription.id
-                        ),
-                        "package_id": (
-                            locked_payment.package_id
-                        ),
-                    },
-                )
 
-        if created_subscription:
-            safe_send_push_notification(
-                payment.user,
-                title="Subscription Activated",
-                body=(
-                    f"The {payment.package.name} "
-                    f"subscription for "
-                    f"{payment.company.name} "
-                    f"is now active."
-                ),
-                data={
-                    "screen": "Subscription",
-                    "company_id": str(
-                        payment.company_id
-                    ),
-                    "subscription_id": str(
-                        subscription.id
-                    ),
-                },
-            )
+def verify_and_activate(reference):
+    payment = get_payment(reference)
+    if payment.status == 'completed':
+        return payment.subscription
+    if payment.status == 'refunded':
+        raise PaymentError('Payment has been refunded.')
+    data = gateway('GET', f'{BASE}/verify/{quote(reference, safe="")}')
+    if data.get('status') != 'success':
+        raise PaymentError('Payment is not confirmed yet.', 409)
+    with transaction.atomic():
+        Organization.objects.select_for_update().get(pk=payment.organization_id)
+        payment = SubscriptionPayment.objects.select_for_update().get(pk=payment.pk)
+        sub = OrganizationSubscription.objects.select_for_update().get(pk=payment.subscription_id)
+        if payment.status == 'completed':
+            return sub
+        if payment.status == 'refunded':
+            raise PaymentError('Payment has been refunded.')
+        meta = data.get('metadata')
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = None
+        expected = {'payment_type': 'organization_subscription', 'organization_id': payment.organization_id,
+                    'package_id': payment.package_id, 'package_type': payment.package_type,
+                    'billing_cycle': payment.billing_cycle}
+        if (data.get('reference') != reference or data.get('amount') != int(payment.amount * 100)
+                or data.get('currency') != payment.currency or not isinstance(meta, dict)
+                or any(str(meta.get(k)) != str(v) for k, v in expected.items())
+                or sub.organization_id != payment.organization_id or sub.package_type != payment.package_type
+                or payment.package.package_type != payment.package_type):
+            raise PaymentError('Payment details do not match the subscription.')
+        if sub.status == 'suspended':
+            raise PaymentError('Payment requires support review.', 409)
+        now = timezone.now()
+        start = now
+        if sub.status == 'active' and sub.current_period_end and sub.current_period_end > now and sub.package_id == payment.package_id and sub.billing_cycle == payment.billing_cycle:
+            start = sub.current_period_end
+        end = period_end(start, payment.billing_cycle)
+        # Preserve the original start on an early renewal, so access remains continuous.
+        sub.current_period_start = (sub.current_period_start or now) if start > now else now
+        sub.current_period_end = end
+        sub.package = payment.package
+        sub.billing_cycle = payment.billing_cycle
+        sub.status = 'active'
+        sub.cancelled_at = None
+        sub.auto_renew = False
+        sub.full_clean()
+        sub.save()
+        payment.status = 'completed'
+        payment.period_start = start
+        payment.period_end = end
+        payment.paid_at = now
+        payment.verified_at = now
+        payment.external_reference = str(data.get('id') or reference)
+        payment.metadata = {**payment.metadata, 'channel': data.get('channel'), 'gateway_response': data.get('gateway_response')}
+        payment.failure_reason = ''
+        payment.full_clean()
+        payment.save()
+        return sub
 
-        return render(
-            request,
-            "subscription/payment_success.html",
-            {
-                "reference": reference,
-                "company_name": (
-                    payment.company.name
-                ),
-                "package_name": (
-                    payment.package.name
-                ),
-                "billing_cycle": (
-                    payment.billing_cycle.title()
-                ),
-                "amount": payment.amount,
-                "currency": payment.currency,
-                "end_date": (
-                    subscription.end_date
-                    if subscription
-                    else None
-                ),
-            },
-        )
 
-    except Exception as error:
-        print(
-            "SUBSCRIPTION CALLBACK ERROR:",
-            str(error),
-        )
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def property_manager_verify_subscription(request, reference):
+    try:
+        payment = get_payment(reference)
+        membership(request.user, payment.organization_id)
+        sub = verify_and_activate(reference)
+        return Response({'success': True, 'payment_status': 'completed', 'subscription': serialize_subscription(sub)})
+    except PaymentError as exc:
+        return fail(exc, exc.status)
 
-        return render(
-            request,
-            "subscription/payment_failed.html",
-            {
-                "message": (
-                    "An unexpected error occurred while "
-                    "processing the payment."
-                ),
-                "reference": reference,
-            },
-            status=500,
-        )
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def property_manager_subscription_callback(request):
+    reference = request.query_params.get('reference', '')
+    try:
+        verify_and_activate(reference)
+        # Do not expose organization or billing details on a public callback.
+        return render(request, 'subscription/payment_success.html', {'reference': reference, 'message': 'Payment confirmed. Return to UNIT.'})
+    except PaymentError as exc:
+        return render(request, 'subscription/payment_failed.html', {'message': 'Payment could not be confirmed. Return to UNIT and retry verification.'}, status=exc.status)
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def subscription_paystack_webhook(request):
+    key = os.environ.get("PAYSTACK_SECRET_KEY")
+    if not key:
+        return fail('Paystack is not configured.', 503)
+    raw = request.body
+    signature = request.headers.get('x-paystack-signature', '')
+    expected = hmac.new(key.encode(), raw, hashlib.sha512).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return fail('Invalid signature.', 401)
+    try:
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise ValueError
+    except ValueError:
+        return fail('Invalid event.')
+    if event.get('event') != 'charge.success':
+        return Response({'success': True})
+    data = event.get('data') or {}
+    if not isinstance(data, dict):
+        return fail('Invalid event data.')
+    reference = data.get('reference')
+    if not reference or not SubscriptionPayment.objects.filter(payment_reference=reference, payment_method='paystack').exists():
+        return Response({'success': True, 'ignored': True})
+    try:
+        verify_and_activate(reference)
+        return Response({'success': True})
+    except PaymentError as exc:
+        logger.warning('Subscription webhook verification failed: %s', exc)
+        return fail('Payment requires verification.', 503)

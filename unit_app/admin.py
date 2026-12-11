@@ -186,6 +186,10 @@ from .models import (
     OffPlanPaymentAllocation,
     OffPlanCommission,
     OffPlanUnitHandover,
+
+    KaskaziPaymentRequest,
+    KaskaziJobPayment,
+    KaskaziMaintenanceExpense,
 )
 
 
@@ -407,3 +411,8 @@ admin.site.register(OffPlanPayment)
 admin.site.register(OffPlanPaymentAllocation)
 admin.site.register(OffPlanCommission)
 admin.site.register(OffPlanUnitHandover)
+
+
+admin.site.register(KaskaziPaymentRequest)
+admin.site.register(KaskaziJobPayment)
+admin.site.register(KaskaziMaintenanceExpense)

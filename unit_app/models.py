@@ -12,6 +12,7 @@ from django.conf import settings
 from decimal import Decimal
 from django.db import models
 from django.db.models import Q
+from math import ceil
 
 
 from django.core.exceptions import ValidationError
@@ -183,6 +184,50 @@ class Organization(models.Model):
     website = models.URLField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    def get_subscription(
+        self,
+        package_type="property_management",
+    ):
+        return self.subscriptions.select_related(
+            "package"
+        ).filter(
+            package_type=package_type,
+        ).first()
+
+
+    @property
+    def property_subscription(self):
+        return self.get_subscription(
+            "property_management"
+        )
+
+
+    @property
+    def project_subscription(self):
+        return self.get_subscription(
+            "project_management"
+        )
+
+
+    @property
+    def has_active_property_subscription(self):
+        subscription = self.property_subscription
+
+        return bool(
+            subscription
+            and subscription.is_active_subscription
+        )
+
+
+    @property
+    def has_active_project_subscription(self):
+        subscription = self.project_subscription
+
+        return bool(
+            subscription
+            and subscription.is_active_subscription
+        )
 
     def __str__(self):
         return self.name
@@ -1777,17 +1822,35 @@ class Notification(models.Model):
 
 
 
+
 class KaskaziMaintenanceBooking(models.Model):
+
     STATUS_CHOICES = [
         ("pending", "Pending"),
         ("requested", "Requested"),
         ("accepted", "Accepted"),
         ("assigned", "Assigned"),
         ("in_progress", "In Progress"),
+        ("awaiting_confirmation", "Awaiting Confirmation"),
         ("completed", "Completed"),
         ("cancelled", "Cancelled"),
         ("failed", "Failed"),
     ]
+
+    PAYMENT_STATUS_CHOICES = [
+        ("unpaid", "Unpaid"),
+        ("awaiting_approval", "Awaiting Approval"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+        ("payment_pending", "Payment Pending"),
+        ("paid", "Paid"),
+        ("payment_failed", "Payment Failed"),
+        ("refunded", "Refunded"),
+    ]
+
+    # ==========================================================
+    # RELATIONSHIPS
+    # ==========================================================
 
     maintenance_ticket = models.OneToOneField(
         MaintenanceTicket,
@@ -1801,11 +1864,39 @@ class KaskaziMaintenanceBooking(models.Model):
         related_name="kaskazi_maintenance_bookings",
     )
 
+    requested_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="requested_kaskazi_bookings",
+        null=True,
+        blank=True,
+    )
+
+    # ==========================================================
+    # KASKAZI INTEGRATION
+    # ==========================================================
+
     external_booking_id = models.CharField(
         max_length=255,
         unique=True,
         db_index=True,
     )
+
+    external_reference = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+    )
+
+    external_quote_id = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+    )
+
+    # ==========================================================
+    # WORKER INFORMATION
+    # ==========================================================
 
     external_worker_id = models.CharField(
         max_length=255,
@@ -1825,6 +1916,23 @@ class KaskaziMaintenanceBooking(models.Model):
         null=True,
     )
 
+    worker_selected_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="selected_kaskazi_workers",
+        null=True,
+        blank=True,
+    )
+
+    worker_selected_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # ==========================================================
+    # SERVICE INFORMATION
+    # ==========================================================
+
     service_code = models.CharField(
         max_length=100,
         blank=True,
@@ -1837,22 +1945,36 @@ class KaskaziMaintenanceBooking(models.Model):
         null=True,
     )
 
+    # ==========================================================
+    # BOOKING STATUS
+    # ==========================================================
+
     status = models.CharField(
         max_length=30,
         choices=STATUS_CHOICES,
         default="requested",
+        db_index=True,
     )
 
-    scheduled_at = models.DateTimeField(
-        null=True,
-        blank=True,
+    payment_status = models.CharField(
+        max_length=30,
+        choices=PAYMENT_STATUS_CHOICES,
+        default="unpaid",
+        db_index=True,
     )
+
+    # ==========================================================
+    # PRICING
+    # ==========================================================
 
     quoted_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[
+            MinValueValidator(Decimal("0.00"))
+        ],
     )
 
     final_amount = models.DecimalField(
@@ -1860,18 +1982,106 @@ class KaskaziMaintenanceBooking(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[
+            MinValueValidator(Decimal("0.00"))
+        ],
     )
 
-    external_reference = models.CharField(
-        max_length=255,
-        blank=True,
+    currency = models.CharField(
+        max_length=10,
+        default="KES",
+    )
+
+    quote_accepted_at = models.DateTimeField(
         null=True,
+        blank=True,
+    )
+
+    # ==========================================================
+    # SCHEDULING
+    # ==========================================================
+
+    scheduled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    started_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    worker_completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # ==========================================================
+    # COMPLETION CONFIRMATION
+    # ==========================================================
+
+    completion_confirmed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="confirmed_kaskazi_bookings",
+        null=True,
+        blank=True,
+    )
+
+    completion_confirmed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    completion_note = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    # ==========================================================
+    # CANCELLATION
+    # ==========================================================
+
+    cancelled_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="cancelled_kaskazi_bookings",
+        null=True,
+        blank=True,
+    )
+
+    cancelled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    cancellation_reason = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    # ==========================================================
+    # SYNCHRONIZATION
+    # ==========================================================
+
+    last_synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
     )
 
     metadata = models.JSONField(
         default=dict,
         blank=True,
     )
+
+    # ==========================================================
+    # TIMESTAMPS
+    # ==========================================================
 
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -1881,16 +2091,248 @@ class KaskaziMaintenanceBooking(models.Model):
         auto_now=True,
     )
 
+    class Meta:
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=["organization", "status"],
+                name="ksk_booking_org_status_idx",
+            ),
+            models.Index(
+                fields=["organization", "payment_status"],
+                name="ksk_booking_org_pay_idx",
+            ),
+        ]
+
+    # ==========================================================
+    # VALIDATION
+    # ==========================================================
+
+    def clean(self):
+        super().clean()
+
+        if self.maintenance_ticket_id and self.organization_id:
+            if (
+                self.maintenance_ticket.organization_id
+                != self.organization_id
+            ):
+                raise ValidationError({
+                    "organization": (
+                        "The booking organization must match "
+                        "the maintenance ticket organization."
+                    )
+                })
+
+    # ==========================================================
+    # COMPUTED PROPERTIES
+    # ==========================================================
+
+    @property
+    def payable_amount(self):
+
+        if self.final_amount is not None:
+            return self.final_amount
+
+        if self.quoted_amount is not None:
+            return self.quoted_amount
+
+        return Decimal("0.00")
+
+    @property
+    def has_selected_worker(self):
+        return bool(self.external_worker_id)
+
+    @property
+    def has_accepted_quote(self):
+        return bool(
+            self.external_quote_id
+            and self.quote_accepted_at
+            and self.payable_amount > 0
+        )
+
+    @property
+    def current_payment_request(self):
+
+        return self.payment_requests.filter(
+            status__in=["pending", "approved"]
+        ).order_by("-created_at").first()
+
+    @property
+    def latest_payment_request(self):
+
+        return self.payment_requests.order_by(
+            "-created_at"
+        ).first()
+
+    @property
+    def successful_payment(self):
+
+        return KaskaziJobPayment.objects.filter(
+            payment_request__booking=self,
+            status="completed",
+            verified_at__isnull=False,
+        ).order_by("-paid_at").first()
+
+    @property
+    def is_paid(self):
+
+        payment = self.successful_payment
+
+        if not payment:
+            return False
+
+        request = payment.payment_request
+
+        return (
+            self.payment_status == "paid"
+            and request.status == "approved"
+            and request.external_worker_id
+                == self.external_worker_id
+            and request.external_quote_id
+                == self.external_quote_id
+            and request.amount == self.payable_amount
+            and payment.amount == request.amount
+            and payment.currency == request.currency
+            and payment.currency == self.currency
+        )
+
+    @property
+    def is_terminal(self):
+
+        return self.status in [
+            "completed",
+            "cancelled",
+            "failed",
+        ]
+
+    @property
+    def can_request_payment(self):
+
+        if self.is_terminal:
+            return False
+
+        if self.status not in ["accepted", "assigned"]:
+            return False
+
+        if not self.has_selected_worker:
+            return False
+
+        if not self.has_accepted_quote:
+            return False
+
+        if self.successful_payment:
+            return False
+
+        if self.current_payment_request:
+            return False
+
+        if self.payment_status not in [
+            "unpaid",
+            "rejected",
+        ]:
+            return False
+
+        return True
+
+    @property
+    def can_make_payment(self):
+
+        if self.is_terminal:
+            return False
+
+        if self.status not in ["accepted", "assigned"]:
+            return False
+
+        if self.successful_payment:
+            return False
+
+        request = self.current_payment_request
+
+        if not request or request.status != "approved":
+            return False
+
+        if (
+            request.external_worker_id != self.external_worker_id
+            or request.external_quote_id != self.external_quote_id
+            or request.amount != self.payable_amount
+            or request.currency != self.currency
+        ):
+            return False
+
+        if request.payments.filter(
+            status__in=[
+                "initiated",
+                "pending",
+                "completed",
+            ]
+        ).exists():
+            return False
+
+        return self.payment_status in [
+            "approved",
+            "payment_failed",
+        ]
+
+    @property
+    def can_start_work(self):
+
+        return (
+            self.status == "assigned"
+            and self.has_selected_worker
+            and self.is_paid
+        )
+
+    @property
+    def can_confirm_completion(self):
+
+        return (
+            self.status == "awaiting_confirmation"
+            and self.is_paid
+            and self.worker_completed_at is not None
+            and self.completion_confirmed_at is None
+        )
+
+    @property
+    def is_completed(self):
+
+        return self.status == "completed"
+
+    def __str__(self):
+
+        return (
+            f"Kaskazi Booking {self.external_booking_id} "
+            f"- {self.status}"
+        )
+
+
 # subscriptions and packages
 class SubscriptionPackage(models.Model):
+
+    PACKAGE_TYPE_CHOICES = [
+        ("property_management", "Property Management"),
+        ("project_management", "Project Management"),
+    ]
+
     BILLING_CYCLE_CHOICES = [
         ("monthly", "Monthly"),
         ("yearly", "Yearly"),
     ]
 
+    # =====================================================
+    # PACKAGE INFORMATION
+    # =====================================================
+
     code = models.CharField(
         max_length=50,
         unique=True,
+        db_index=True,
+    )
+
+    package_type = models.CharField(
+        max_length=30,
+        choices=PACKAGE_TYPE_CHOICES,
+        default="property_management",
         db_index=True,
     )
 
@@ -1902,6 +2344,10 @@ class SubscriptionPackage(models.Model):
         blank=True,
         default="",
     )
+
+    # =====================================================
+    # PRICING
+    # =====================================================
 
     monthly_price = models.DecimalField(
         max_digits=12,
@@ -1917,6 +2363,29 @@ class SubscriptionPackage(models.Model):
         validators=[MinValueValidator(0)],
     )
 
+    is_custom_pricing = models.BooleanField(
+        default=False,
+        help_text="Requires contacting sales for pricing.",
+    )
+
+    is_recommended = models.BooleanField(
+        default=False,
+    )
+
+    # =====================================================
+    # SHARED LIMITS
+    # =====================================================
+
+    max_users = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Maximum organization members. Null means unlimited.",
+    )
+
+    # =====================================================
+    # PROPERTY MANAGEMENT LIMITS
+    # =====================================================
+
     max_properties = models.PositiveIntegerField(
         null=True,
         blank=True,
@@ -1929,31 +2398,39 @@ class SubscriptionPackage(models.Model):
         help_text="Null means unlimited.",
     )
 
-    max_users = models.PositiveIntegerField(
-        null=True,
-        blank=True,
-        help_text="Maximum organization members. Null means unlimited.",
-    )
-
     max_portfolios = models.PositiveIntegerField(
         null=True,
         blank=True,
         help_text="Null means unlimited.",
     )
 
+    # =====================================================
+    # PROJECT MANAGEMENT LIMITS
+    # =====================================================
+
+    max_projects = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        default=0,
+        help_text="Maximum construction projects. Null means unlimited.",
+    )
+
+    max_workforce = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        default=0,
+        help_text="Maximum workforce members. Null means unlimited.",
+    )
+
+    # =====================================================
+    # PROPERTY MANAGEMENT FEATURES
+    # =====================================================
+
     has_maintenance = models.BooleanField(
         default=True,
     )
 
     has_kaskazi_integration = models.BooleanField(
-        default=False,
-    )
-
-    has_financial_reports = models.BooleanField(
-        default=False,
-    )
-
-    has_advanced_reports = models.BooleanField(
         default=False,
     )
 
@@ -1965,9 +2442,97 @@ class SubscriptionPackage(models.Model):
         default=True,
     )
 
+    # =====================================================
+    # PROJECT MANAGEMENT FEATURES
+    # =====================================================
+
+    has_project_planning = models.BooleanField(
+        default=False,
+    )
+
+    has_task_management = models.BooleanField(
+        default=False,
+    )
+
+    has_milestones = models.BooleanField(
+        default=False,
+    )
+
+    has_site_diary = models.BooleanField(
+        default=False,
+    )
+
+    has_project_schedules = models.BooleanField(
+        default=False,
+    )
+
+    has_boq = models.BooleanField(
+        default=False,
+    )
+
+    has_expense_management = models.BooleanField(
+        default=False,
+    )
+
+    has_procurement = models.BooleanField(
+        default=False,
+    )
+
+    has_workforce_management = models.BooleanField(
+        default=False,
+    )
+
+    has_risk_management = models.BooleanField(
+        default=False,
+    )
+
+    has_stakeholder_management = models.BooleanField(
+        default=False,
+    )
+
+    has_quality_control = models.BooleanField(
+        default=False,
+    )
+
+    has_document_management = models.BooleanField(
+        default=False,
+    )
+
+    has_project_closeout = models.BooleanField(
+        default=False,
+    )
+
+    has_off_plan_sales = models.BooleanField(
+        default=False,
+    )
+
+    has_project_reports = models.BooleanField(
+        default=False,
+    )
+
+    # =====================================================
+    # SHARED FEATURES
+    # =====================================================
+
+    has_financial_reports = models.BooleanField(
+        default=False,
+    )
+
+    has_advanced_reports = models.BooleanField(
+        default=False,
+    )
+
     has_api_access = models.BooleanField(
         default=False,
     )
+
+    has_priority_support = models.BooleanField(
+        default=False,
+    )
+
+    # =====================================================
+    # PACKAGE CONFIGURATION
+    # =====================================================
 
     is_active = models.BooleanField(
         default=True,
@@ -1985,12 +2550,77 @@ class SubscriptionPackage(models.Model):
         auto_now=True,
     )
 
+    class Meta:
+        ordering = [
+            "package_type",
+            "sort_order",
+            "monthly_price",
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["package_type", "is_active"],
+                name="subpkg_type_active_idx",
+            ),
+        ]
+
     def __str__(self):
-        return self.name
+        return (
+            f"{self.name} - "
+            f"{self.get_package_type_display()}"
+        )
+
+    @property
+    def is_property_management(self):
+        return self.package_type == "property_management"
+
+    @property
+    def is_project_management(self):
+        return self.package_type == "project_management"
+
+    @property
+    def yearly_savings(self):
+        if self.is_custom_pricing:
+            return 0
+
+        return max(
+            (self.monthly_price * 12) - self.yearly_price,
+            0,
+        )
+
+    @property
+    def yearly_discount_percentage(self):
+        if self.monthly_price <= 0 or self.is_custom_pricing:
+            return 0
+
+        annual_monthly_cost = self.monthly_price * 12
+
+        discount = (
+            self.yearly_savings / annual_monthly_cost
+        ) * 100
+
+        return round(discount, 2)
+
+    def get_price(self, billing_cycle):
+        if self.is_custom_pricing:
+            raise ValidationError(
+                "Contact sales for custom package pricing."
+            )
+
+        if billing_cycle == "monthly":
+            return self.monthly_price
+
+        if billing_cycle == "yearly":
+            return self.yearly_price
+
+        raise ValidationError(
+            "Invalid billing cycle."
+        )
 
 
 
 class OrganizationSubscription(models.Model):
+
     STATUS_CHOICES = [
         ("trial", "Trial"),
         ("active", "Active"),
@@ -2005,10 +2635,14 @@ class OrganizationSubscription(models.Model):
         ("yearly", "Yearly"),
     ]
 
-    organization = models.OneToOneField(
+    # =====================================================
+    # ORGANIZATION
+    # =====================================================
+
+    organization = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
-        related_name="subscription",
+        related_name="subscriptions",
     )
 
     package = models.ForeignKey(
@@ -2016,6 +2650,17 @@ class OrganizationSubscription(models.Model):
         on_delete=models.PROTECT,
         related_name="subscriptions",
     )
+
+    package_type = models.CharField(
+        max_length=30,
+        choices=SubscriptionPackage.PACKAGE_TYPE_CHOICES,
+        default="property_management",
+        db_index=True,
+    )
+
+    # =====================================================
+    # SUBSCRIPTION STATUS
+    # =====================================================
 
     status = models.CharField(
         max_length=20,
@@ -2029,6 +2674,10 @@ class OrganizationSubscription(models.Model):
         default="monthly",
     )
 
+    # =====================================================
+    # TRIAL PERIOD
+    # =====================================================
+
     trial_start = models.DateTimeField(
         null=True,
         blank=True,
@@ -2038,6 +2687,10 @@ class OrganizationSubscription(models.Model):
         null=True,
         blank=True,
     )
+
+    # =====================================================
+    # SUBSCRIPTION PERIOD
+    # =====================================================
 
     current_period_start = models.DateTimeField(
         null=True,
@@ -2049,14 +2702,22 @@ class OrganizationSubscription(models.Model):
         blank=True,
     )
 
+    # =====================================================
+    # RENEWAL AND CANCELLATION
+    # =====================================================
+
     cancelled_at = models.DateTimeField(
         null=True,
         blank=True,
     )
 
     auto_renew = models.BooleanField(
-        default=True,
+        default=False,
     )
+
+    # =====================================================
+    # TIMESTAMPS
+    # =====================================================
 
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -2066,21 +2727,108 @@ class OrganizationSubscription(models.Model):
         auto_now=True,
     )
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "organization",
+                    "package_type",
+                ],
+                name="unique_org_subscription_type",
+            ),
+        ]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "organization",
+                    "package_type",
+                    "status",
+                ],
+                name="orgsub_type_status_idx",
+            ),
+            models.Index(
+                fields=[
+                    "status",
+                    "current_period_end",
+                ],
+                name="orgsub_status_period_idx",
+            ),
+        ]
+
+        ordering = ["-created_at"]
+
     def __str__(self):
         return (
             f"{self.organization.name} - "
-            f"{self.package.name}"
+            f"{self.package.name} - "
+            f"{self.get_package_type_display()}"
         )
+
+    # =====================================================
+    # VALIDATION
+    # =====================================================
+
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if self.package_id:
+            if self.package.package_type != self.package_type:
+                errors["package"] = (
+                    "The selected package does not belong "
+                    "to this subscription category."
+                )
+
+        if self.trial_start and self.trial_end:
+            if self.trial_end <= self.trial_start:
+                errors["trial_end"] = (
+                    "Trial end must be after trial start."
+                )
+
+        if (
+            self.current_period_start
+            and self.current_period_end
+        ):
+            if (
+                self.current_period_end
+                <= self.current_period_start
+            ):
+                errors["current_period_end"] = (
+                    "Subscription end must be after "
+                    "subscription start."
+                )
+
+        if errors:
+            raise ValidationError(errors)
+
+    # =====================================================
+    # SUBSCRIPTION PROPERTIES
+    # =====================================================
+
+    @property
+    def is_property_management(self):
+        return self.package_type == "property_management"
+
+    @property
+    def is_project_management(self):
+        return self.package_type == "project_management"
 
     @property
     def is_trial_active(self):
-        if (
-            self.status != "trial"
-            or not self.trial_end
-        ):
+        if self.status != "trial":
             return False
 
-        return timezone.now() < self.trial_end
+        if not self.trial_end:
+            return False
+
+        now = timezone.now()
+
+        if self.trial_start and now < self.trial_start:
+            return False
+
+        return now < self.trial_end
 
     @property
     def is_active_subscription(self):
@@ -2093,36 +2841,136 @@ class OrganizationSubscription(models.Model):
         if not self.current_period_end:
             return False
 
-        return (
-            timezone.now()
-            < self.current_period_end
-        )
+        now = timezone.now()
+
+        if (
+            self.current_period_start
+            and now < self.current_period_start
+        ):
+            return False
+
+        return now < self.current_period_end
+
+    @property
+    def expiration_date(self):
+        if self.status == "trial":
+            return self.trial_end
+
+        return self.current_period_end
+
+    @property
+    def is_expired(self):
+        if self.status == "expired":
+            return True
+
+        end_date = self.expiration_date
+
+        if not end_date:
+            return False
+
+        return timezone.now() >= end_date
 
     @property
     def days_remaining(self):
-        end_date = None
+        if not self.is_active_subscription:
+            return 0
 
-        if self.status == "trial":
-            end_date = self.trial_end
-
-        elif self.status == "active":
-            end_date = self.current_period_end
+        end_date = self.expiration_date
 
         if not end_date:
             return 0
 
-        remaining = (
-            end_date -
-            timezone.now()
-        )
+        remaining = end_date - timezone.now()
 
         return max(
-            remaining.days,
+            ceil(remaining.total_seconds() / 86400),
             0,
         )
 
+    @property
+    def effective_status(self):
+        if self.status in [
+            "cancelled",
+            "suspended",
+            "past_due",
+        ]:
+            return self.status
+
+        if self.is_expired:
+            return "expired"
+
+        return self.status
+
+    # =====================================================
+    # FEATURE ACCESS
+    # =====================================================
+
+    def has_feature(self, feature_name):
+        if not self.is_active_subscription:
+            return False
+
+        if not feature_name.startswith("has_"):
+            return False
+
+        try:
+            field = self.package._meta.get_field(
+                feature_name
+            )
+        except models.FieldDoesNotExist:
+            return False
+
+        if not isinstance(field, models.BooleanField):
+            return False
+
+        return bool(
+            getattr(self.package, feature_name, False)
+        )
+
+    # =====================================================
+    # LIMIT CHECKING
+    # =====================================================
+
+    def can_add_resource(
+        self,
+        limit_field,
+        current_count,
+    ):
+        if not self.is_active_subscription:
+            return False
+
+        allowed_limits = {
+            "property_management": {
+                "max_properties",
+                "max_units",
+                "max_users",
+                "max_portfolios",
+            },
+            "project_management": {
+                "max_projects",
+                "max_workforce",
+                "max_users",
+            },
+        }
+
+        if limit_field not in allowed_limits.get(
+            self.package_type, set()
+        ):
+            return False
+
+        limit = getattr(
+            self.package,
+            limit_field,
+            0,
+        )
+
+        if limit is None:
+            return True
+
+        return current_count < limit
+
 
 class SubscriptionPayment(models.Model):
+
     STATUS_CHOICES = [
         ("pending", "Pending"),
         ("completed", "Completed"),
@@ -2138,6 +2986,10 @@ class SubscriptionPayment(models.Model):
         ("manual", "Manual"),
         ("other", "Other"),
     ]
+
+    # =====================================================
+    # ORGANIZATION AND SUBSCRIPTION
+    # =====================================================
 
     organization = models.ForeignKey(
         Organization,
@@ -2156,6 +3008,17 @@ class SubscriptionPayment(models.Model):
         on_delete=models.PROTECT,
         related_name="payments",
     )
+
+    package_type = models.CharField(
+        max_length=30,
+        choices=SubscriptionPackage.PACKAGE_TYPE_CHOICES,
+        default="property_management",
+        db_index=True,
+    )
+
+    # =====================================================
+    # PAYMENT INFORMATION
+    # =====================================================
 
     amount = models.DecimalField(
         max_digits=12,
@@ -2197,6 +3060,10 @@ class SubscriptionPayment(models.Model):
         default="pending",
     )
 
+    # =====================================================
+    # SUBSCRIPTION PERIOD
+    # =====================================================
+
     period_start = models.DateTimeField(
         null=True,
         blank=True,
@@ -2212,10 +3079,40 @@ class SubscriptionPayment(models.Model):
         blank=True,
     )
 
+    # =====================================================
+    # PAYMENT VERIFICATION
+    # =====================================================
+
+    verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    failure_reason = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    # =====================================================
+    # PACKAGE SNAPSHOT
+    # =====================================================
+
+    package_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=(
+            "Package details at the time of payment."
+        ),
+    )
+
     metadata = models.JSONField(
         default=dict,
         blank=True,
     )
+
+    # =====================================================
+    # TIMESTAMPS
+    # =====================================================
 
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -2225,8 +3122,104 @@ class SubscriptionPayment(models.Model):
         auto_now=True,
     )
 
+    class Meta:
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "organization",
+                    "package_type",
+                    "status",
+                ],
+                name="subpay_org_type_status_idx",
+            ),
+            models.Index(
+                fields=[
+                    "status",
+                    "created_at",
+                ],
+                name="subpay_status_created_idx",
+            ),
+        ]
+
     def __str__(self):
         return self.payment_reference
+
+    # =====================================================
+    # VALIDATION
+    # =====================================================
+
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if self.package_id:
+            if self.package.package_type != self.package_type:
+                errors["package"] = (
+                    "Package category does not match "
+                    "the payment category."
+                )
+
+        if self.subscription_id:
+            if (
+                self.subscription.organization_id
+                != self.organization_id
+            ):
+                errors["organization"] = (
+                    "Payment organization does not match "
+                    "the subscription organization."
+                )
+
+            if (
+                self.subscription.package_type
+                != self.package_type
+            ):
+                errors["subscription"] = (
+                    "Subscription category does not match "
+                    "the payment category."
+                )
+
+        if self.period_start and self.period_end:
+            if self.period_end <= self.period_start:
+                errors["period_end"] = (
+                    "Period end must be after period start."
+                )
+
+        if errors:
+            raise ValidationError(errors)
+
+    # =====================================================
+    # PAYMENT PROPERTIES
+    # =====================================================
+
+    @property
+    def is_completed(self):
+        return self.status == "completed"
+
+    @property
+    def is_pending(self):
+        return self.status == "pending"
+
+    @property
+    def is_failed(self):
+        return self.status == "failed"
+
+    @property
+    def is_verified(self):
+        return (
+            self.status == "completed"
+            and self.verified_at is not None
+        )
+
+    @property
+    def is_project_management(self):
+        return self.package_type == "project_management"
+
+    @property
+    def is_property_management(self):
+        return self.package_type == "property_management"
 
 
 # project management
@@ -5110,4 +6103,338 @@ class OffPlanUnitHandover(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self): return f'Handover {self.sale.sale_reference}'
+
+
+
+
+class KaskaziPaymentRequest(models.Model):
+
+    STATUS_CHOICES = [
+        ("pending", "Pending Approval"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+        ("cancelled", "Cancelled"),
+    ]
+
+    booking = models.ForeignKey(
+        KaskaziMaintenanceBooking,
+        on_delete=models.PROTECT,
+        related_name="payment_requests",
+    )
+
+    requested_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="kaskazi_payment_requests",
+    )
+
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="reviewed_kaskazi_payments",
+        null=True,
+        blank=True,
+    )
+
+    external_worker_id = models.CharField(
+        max_length=255,
+    )
+
+    external_quote_id = models.CharField(
+        max_length=255,
+    )
+
+    worker_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01"))
+        ],
+    )
+
+    currency = models.CharField(
+        max_length=10,
+        default="KES",
+    )
+
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default="pending",
+        db_index=True,
+    )
+
+    request_note = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    review_note = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking"],
+                condition=models.Q(
+                    status__in=["pending", "approved"]
+                ),
+                name="unique_open_kaskazi_payment_request",
+            ),
+        ]
+
+    @property
+    def organization(self):
+        return self.booking.organization
+
+    @property
+    def is_approved(self):
+        return self.status == "approved"
+
+    def __str__(self):
+        return (
+            f"Payment Request #{self.pk} - "
+            f"{self.currency} {self.amount}"
+        )
+
+
+
+
+
+class KaskaziJobPayment(models.Model):
+
+    STATUS_CHOICES = [
+        ("initiated", "Initiated"),
+        ("pending", "Pending"),
+        ("completed", "Completed"),
+        ("failed", "Failed"),
+        ("cancelled", "Cancelled"),
+        ("refunded", "Refunded"),
+    ]
+
+    payment_request = models.ForeignKey(
+        KaskaziPaymentRequest,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+
+    initiated_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="initiated_kaskazi_payments",
+    )
+
+    reference = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    external_payment_id = models.CharField(
+        max_length=255,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01"))
+        ],
+    )
+
+    currency = models.CharField(
+        max_length=10,
+        default="KES",
+    )
+
+    payment_method = models.CharField(
+        max_length=30,
+        default="mpesa",
+    )
+
+    phone_number = models.CharField(
+        max_length=30,
+        blank=True,
+        default="",
+    )
+
+    mpesa_receipt_number = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default="initiated",
+        db_index=True,
+    )
+
+    failure_reason = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    paid_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    metadata = models.JSONField(
+        default=dict,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payment_request"],
+                condition=models.Q(
+                    status__in=[
+                        "initiated",
+                        "pending",
+                        "completed",
+                    ]
+                ),
+                name="unique_live_kaskazi_job_payment",
+            ),
+        ]
+
+    @property
+    def booking(self):
+        return self.payment_request.booking
+
+    @property
+    def organization(self):
+        return self.booking.organization
+
+    @property
+    def is_paid(self):
+        return (
+            self.status == "completed"
+            and self.verified_at is not None
+        )
+
+    def __str__(self):
+        return (
+            f"{self.reference} - "
+            f"{self.currency} {self.amount}"
+        )
+
+
+
+
+class KaskaziMaintenanceExpense(models.Model):
+
+    payment = models.OneToOneField(
+        KaskaziJobPayment,
+        on_delete=models.PROTECT,
+        related_name="maintenance_expense",
+    )
+
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01"))
+        ],
+    )
+
+    currency = models.CharField(
+        max_length=10,
+        default="KES",
+    )
+
+    description = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    expense_date = models.DateTimeField()
+
+    refunded_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[
+            MinValueValidator(Decimal("0.00"))
+        ],
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["-expense_date"]
+
+    @property
+    def booking(self):
+        return self.payment.payment_request.booking
+
+    @property
+    def organization(self):
+        return self.booking.organization
+
+    @property
+    def maintenance_ticket(self):
+        return self.booking.maintenance_ticket
+
+    @property
+    def net_amount(self):
+        return self.amount - self.refunded_amount
+
+    def __str__(self):
+        return (
+            f"Maintenance Expense #{self.pk} - "
+            f"{self.currency} {self.amount}"
+        )
+
 

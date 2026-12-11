@@ -266,6 +266,7 @@ urlpatterns = [
     path("subscription/paystack/verify/<str:reference>/", verify_subscription_payment, name="verify_subscription_payment"),
     path("subscription/paystack/callback/", subscription_paystack_callback, name="subscription_paystack_callback"),
     path("subscription/payments/", subscription_payment_history, name="subscription_payment_history"),
+    path("subscription/paystack/webhook/", subscription_paystack_webhook, name="subscription_paystack_webhook"),
 
 
     # prop profile
@@ -278,6 +279,12 @@ urlpatterns = [
     path("prop/maintenance/<int:ticket_id>/kaskazi/", maintenance_kaskazi_booking, name="maintenance_kaskazi_booking"),
     path("prop/maintenance/<int:ticket_id>/kaskazi/book/", book_kaskazi_worker, name="book_kaskazi_worker"),
     path("prop/maintenance/<int:ticket_id>/kaskazi/applications/", maintenance_kaskazi_applications, name="maintenance_kaskazi_applications"),
+    path("kaskazi/bookings/<int:booking_id>/request-payment/", request_kaskazi_payment, name="request_kaskazi_payment"),
+    path("kaskazi/payment-requests/", kaskazi_payment_requests, name="kaskazi_payment_requests"),
+    path("kaskazi/payment-requests/<int:request_id>/", kaskazi_payment_request_details, name="kaskazi_payment_request_details"),
+    path("kaskazi/payment-requests/<int:request_id>/approve/", approve_kaskazi_payment, name="approve_kaskazi_payment"),
+    path("kaskazi/payment-requests/<int:request_id>/reject/", reject_kaskazi_payment, name="reject_kaskazi_payment"),
+
 
     # prop messages
     path("prop/maintenance/<int:ticket_id>/kaskazi/messages/", maintenance_kaskazi_messages, name="maintenance_kaskazi_messages"),

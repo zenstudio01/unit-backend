@@ -558,7 +558,8 @@ def admin_construction_project_detail(request, project_id):
     # BOQ items
     boq_items = (
         BOQItem.objects
-        .filter(project_id=project_id)
+        .filter(section__project_id=project_id)
+        .select_related("section")
         .order_by("id")[:100]
     )
 
