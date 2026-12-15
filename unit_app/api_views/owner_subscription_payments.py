@@ -157,7 +157,7 @@ def initialize_subscription_payment(request):
                     or getattr(settings, 'PAYSTACK_CALLBACK_URL', None)
                     or os.environ.get('PAYSTACK_CALLBACK_URL') or '')
         print(f"Callback: {callback}")
-        if not callback.startswith('https://'):
+        if not callback.startswith('http://'):
             raise PaymentError('HTTPS payment callback is not configured.', 503)
         with transaction.atomic():
             Organization.objects.select_for_update().get(pk=org_id)

@@ -267,8 +267,10 @@ def add_team_member(request):
         )
 
     requester_roles = set(
-        requester_membership.roles
-        .values_list(
+        requester_membership.roles.filter(
+            organization_id=organization.id,
+            is_active=True,
+        ).values_list(
             "code",
             flat=True,
         )
@@ -291,57 +293,123 @@ def add_team_member(request):
     # ROLES
     # =====================================================
 
-    roles = list(
-        Role.objects
-        .filter(
-            id__in=
-                role_ids,
+    # Validate and normalize role IDs
+    try:
+        if not isinstance(role_ids, (list, tuple)):
+            raise ValueError
 
+        if any(isinstance(role_id, bool) for role_id in role_ids):
+            raise ValueError
+
+        if isinstance(primary_role_id, bool):
+            raise ValueError
+
+        role_ids = list({
+            int(str(role_id))
+            for role_id in role_ids
+        })
+
+        primary_role_id = int(str(primary_role_id))
+
+        if (
+            not role_ids
+            or any(role_id <= 0 for role_id in role_ids)
+            or primary_role_id <= 0
+        ):
+            raise ValueError
+
+    except (TypeError, ValueError):
+        return JsonResponse({
+            "success": False,
+            "message": "Invalid role IDs.",
+        }, status=400)
+
+
+    # =====================================================
+    # GET ORGANIZATION ROLES
+    # =====================================================
+
+    roles = list(
+        Role.objects.filter(
+            id__in=role_ids,
+            organization_id=organization.id,
             is_active=True,
         )
     )
 
-    if len(roles) != len(
-        set(role_ids)
-    ):
-        return JsonResponse(
-            {
-                "message":
-                    "One or more roles are invalid."
-            },
-            status=400,
-        )
+    if len(roles) != len(role_ids):
 
-    try:
-        primary_role = (
-            Role.objects.get(
-                id=
-                    primary_role_id,
+        return JsonResponse({
+            "success": False,
+            "message": (
+                "One or more selected roles are invalid "
+                "or do not belong to this organization."
+            ),
+        }, status=400)
 
-                is_active=True,
-            )
-        )
 
-    except Role.DoesNotExist:
-        return JsonResponse(
-            {
-                "message":
-                    "Primary role is invalid."
-            },
-            status=400,
-        )
+    # =====================================================
+    # PRIMARY ROLE
+    # =====================================================
 
-    if primary_role.id not in [
-        role.id
+    primary_role = next(
+        (
+            role
+            for role in roles
+            if role.id == primary_role_id
+        ),
+        None,
+    )
+
+    if not primary_role:
+
+        return JsonResponse({
+            "success": False,
+            "message": (
+                "Primary role must be one of "
+                "the assigned organization roles."
+            ),
+        }, status=400)
+
+
+    # =====================================================
+    # ROLE ASSIGNMENT PERMISSIONS
+    # =====================================================
+
+    assigned_role_codes = {
+        role.code
         for role in roles
-    ]:
-        return JsonResponse(
-            {
-                "message":
-                    "Primary role must be one of the assigned roles."
-            },
-            status=400,
-        )
+    }
+
+    # Only owners can assign the owner role
+    if (
+        "organization_owner" in assigned_role_codes
+        and "organization_owner" not in requester_roles
+    ):
+        return JsonResponse({
+            "success": False,
+            "message": (
+                "Only the organization owner "
+                "can assign the owner role."
+            ),
+        }, status=403)
+
+
+    # Property managers cannot create organization admins
+    if (
+        "organization_admin" in assigned_role_codes
+        and not requester_roles.intersection({
+            "organization_owner",
+            "organization_admin",
+        })
+    ):
+        return JsonResponse({
+            "success": False,
+            "message": (
+                "You do not have permission "
+                "to assign the organization admin role."
+            ),
+        }, status=403)
 
     # Prevent unauthorized creation
     # of organization_owner.

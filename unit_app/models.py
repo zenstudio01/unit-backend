@@ -1032,6 +1032,23 @@ class Lease(models.Model):
     payment_frequency = models.CharField(max_length=20,choices=PAYMENT_FREQUENCY_CHOICES,default="monthly")
     grace_period_days = models.PositiveIntegerField(default=0)
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="draft")
+
+    # =====================================================
+    # LEASE DOCUMENT
+    # =====================================================
+
+    lease_document_public_id = models.CharField(
+        max_length=500,
+        null=True,
+        blank=True,
+    )
+
+    lease_document_filename = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+    )
+    
     created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="created_leases")
     approved_by = models.ForeignKey(User,on_delete=models.SET_NULL,null=True,blank=True,related_name="approved_leases")
     signed_at = models.DateTimeField(null=True,blank=True,)
@@ -1823,6 +1840,7 @@ class Notification(models.Model):
 
 
 
+
 class KaskaziMaintenanceBooking(models.Model):
 
     STATUS_CHOICES = [
@@ -1848,9 +1866,14 @@ class KaskaziMaintenanceBooking(models.Model):
         ("refunded", "Refunded"),
     ]
 
-    # ==========================================================
+    PRICING_PERIOD_CHOICES = [
+        ("day", "Daytime"),
+        ("night", "Nighttime"),
+    ]
+
+    # =====================================================
     # RELATIONSHIPS
-    # ==========================================================
+    # =====================================================
 
     maintenance_ticket = models.OneToOneField(
         MaintenanceTicket,
@@ -1872,9 +1895,9 @@ class KaskaziMaintenanceBooking(models.Model):
         blank=True,
     )
 
-    # ==========================================================
-    # KASKAZI INTEGRATION
-    # ==========================================================
+    # =====================================================
+    # KASKAZI REFERENCES
+    # =====================================================
 
     external_booking_id = models.CharField(
         max_length=255,
@@ -1884,36 +1907,43 @@ class KaskaziMaintenanceBooking(models.Model):
 
     external_reference = models.CharField(
         max_length=255,
-        blank=True,
         null=True,
-    )
-
-    external_quote_id = models.CharField(
-        max_length=255,
         blank=True,
-        null=True,
     )
-
-    # ==========================================================
-    # WORKER INFORMATION
-    # ==========================================================
 
     external_worker_id = models.CharField(
         max_length=255,
-        blank=True,
         null=True,
+        blank=True,
     )
+
+    external_application_id = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+    )
+
+    # Retained for historical compatibility.
+    external_quote_id = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+    )
+
+    # =====================================================
+    # WORKER INFORMATION
+    # =====================================================
 
     worker_name = models.CharField(
         max_length=255,
-        blank=True,
         null=True,
+        blank=True,
     )
 
     worker_phone = models.CharField(
         max_length=50,
-        blank=True,
         null=True,
+        blank=True,
     )
 
     worker_selected_by = models.ForeignKey(
@@ -1929,44 +1959,92 @@ class KaskaziMaintenanceBooking(models.Model):
         blank=True,
     )
 
-    # ==========================================================
+    # =====================================================
     # SERVICE INFORMATION
-    # ==========================================================
+    # =====================================================
 
     service_code = models.CharField(
         max_length=100,
-        blank=True,
         null=True,
+        blank=True,
     )
 
     service_name = models.CharField(
         max_length=255,
-        blank=True,
         null=True,
+        blank=True,
     )
 
-    # ==========================================================
-    # BOOKING STATUS
-    # ==========================================================
-
-    status = models.CharField(
-        max_length=30,
-        choices=STATUS_CHOICES,
-        default="requested",
-        db_index=True,
+    external_profession_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
     )
 
-    payment_status = models.CharField(
-        max_length=30,
-        choices=PAYMENT_STATUS_CHOICES,
-        default="unpaid",
-        db_index=True,
+    profession_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
     )
 
-    # ==========================================================
-    # PRICING
-    # ==========================================================
+    experience_level = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
 
+    experience_level_display = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    scheduled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =====================================================
+    # PLATFORM PRICING
+    # =====================================================
+
+    external_pricing_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+    )
+
+    external_pricing_reference = models.CharField(
+        max_length=255,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    pricing_period = models.CharField(
+        max_length=20,
+        choices=PRICING_PERIOD_CHOICES,
+        blank=True,
+        default="",
+    )
+
+    base_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[
+            MinValueValidator(Decimal("0.00"))
+        ],
+    )
+
+    night_surcharge = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+
+    # Estimated price before worker selection.
     quoted_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -1977,6 +2055,7 @@ class KaskaziMaintenanceBooking(models.Model):
         ],
     )
 
+    # Final locked platform price.
     final_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -1992,19 +2071,43 @@ class KaskaziMaintenanceBooking(models.Model):
         default="KES",
     )
 
+    pricing_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+    )
+
+    price_locked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # Legacy field.
     quote_accepted_at = models.DateTimeField(
         null=True,
         blank=True,
     )
 
-    # ==========================================================
-    # SCHEDULING
-    # ==========================================================
+    # =====================================================
+    # BOOKING AND PAYMENT STATUS
+    # =====================================================
 
-    scheduled_at = models.DateTimeField(
-        null=True,
-        blank=True,
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default="requested",
+        db_index=True,
     )
+
+    payment_status = models.CharField(
+        max_length=30,
+        choices=PAYMENT_STATUS_CHOICES,
+        default="unpaid",
+        db_index=True,
+    )
+
+    # =====================================================
+    # JOB COMPLETION
+    # =====================================================
 
     started_at = models.DateTimeField(
         null=True,
@@ -2020,10 +2123,6 @@ class KaskaziMaintenanceBooking(models.Model):
         null=True,
         blank=True,
     )
-
-    # ==========================================================
-    # COMPLETION CONFIRMATION
-    # ==========================================================
 
     completion_confirmed_by = models.ForeignKey(
         User,
@@ -2043,9 +2142,9 @@ class KaskaziMaintenanceBooking(models.Model):
         default="",
     )
 
-    # ==========================================================
+    # =====================================================
     # CANCELLATION
-    # ==========================================================
+    # =====================================================
 
     cancelled_by = models.ForeignKey(
         User,
@@ -2065,23 +2164,19 @@ class KaskaziMaintenanceBooking(models.Model):
         default="",
     )
 
-    # ==========================================================
+    # =====================================================
     # SYNCHRONIZATION
-    # ==========================================================
-
-    last_synced_at = models.DateTimeField(
-        null=True,
-        blank=True,
-    )
+    # =====================================================
 
     metadata = models.JSONField(
         default=dict,
         blank=True,
     )
 
-    # ==========================================================
-    # TIMESTAMPS
-    # ==========================================================
+    last_synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
 
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -2092,6 +2187,7 @@ class KaskaziMaintenanceBooking(models.Model):
     )
 
     class Meta:
+
         ordering = ["-created_at"]
 
         indexes = [
@@ -2105,64 +2201,119 @@ class KaskaziMaintenanceBooking(models.Model):
             ),
         ]
 
-    # ==========================================================
+    # =====================================================
     # VALIDATION
-    # ==========================================================
+    # =====================================================
 
     def clean(self):
+
         super().clean()
 
-        if self.maintenance_ticket_id and self.organization_id:
-            if (
-                self.maintenance_ticket.organization_id
-                != self.organization_id
-            ):
-                raise ValidationError({
-                    "organization": (
-                        "The booking organization must match "
-                        "the maintenance ticket organization."
-                    )
-                })
+        if (
+            self.maintenance_ticket_id
+            and self.organization_id
+            and self.maintenance_ticket.organization_id
+            != self.organization_id
+        ):
 
-    # ==========================================================
-    # COMPUTED PROPERTIES
-    # ==========================================================
+            raise ValidationError({
+                "organization": (
+                    "The maintenance ticket belongs "
+                    "to another organization."
+                )
+            })
+
+        if self.price_locked_at and not self.is_price_locked:
+
+            raise ValidationError({
+                "pricing_snapshot": (
+                    "The locked pricing information "
+                    "is incomplete or inconsistent."
+                )
+            })
+
+    # =====================================================
+    # PRICING PROPERTIES
+    # =====================================================
+
+    @property
+    def has_selected_worker(self):
+
+        return bool(self.external_worker_id)
+
+    @property
+    def is_price_locked(self):
+
+        if not (
+            self.external_pricing_reference
+            and self.price_locked_at
+            and self.has_selected_worker
+            and self.final_amount is not None
+            and self.final_amount > 0
+            and isinstance(self.pricing_snapshot, dict)
+            and self.pricing_snapshot
+        ):
+
+            return False
+
+        try:
+
+            snapshot_amount = Decimal(
+                str(
+                    self.pricing_snapshot.get(
+                        "total_amount"
+                    )
+                )
+            )
+
+        except (
+            InvalidOperation,
+            ValueError,
+            TypeError,
+        ):
+
+            return False
+
+        return (
+            snapshot_amount.is_finite()
+            and snapshot_amount == self.final_amount
+            and self.pricing_snapshot.get("currency")
+            == self.currency
+            and str(
+                self.pricing_snapshot.get("worker_id")
+            ) == str(self.external_worker_id)
+        )
 
     @property
     def payable_amount(self):
 
-        if self.final_amount is not None:
-            return self.final_amount
+        if not self.is_price_locked:
+            return None
 
-        if self.quoted_amount is not None:
-            return self.quoted_amount
-
-        return Decimal("0.00")
-
-    @property
-    def has_selected_worker(self):
-        return bool(self.external_worker_id)
+        return self.final_amount
 
     @property
     def has_accepted_quote(self):
-        return bool(
-            self.external_quote_id
-            and self.quote_accepted_at
-            and self.payable_amount > 0
-        )
+
+        # Backward compatibility with existing APIs.
+        return self.is_price_locked
+
+    # =====================================================
+    # PAYMENT REQUEST PROPERTIES
+    # =====================================================
 
     @property
     def current_payment_request(self):
 
         return self.payment_requests.filter(
             status__in=["pending", "approved"]
-        ).order_by("-created_at").first()
+        ).order_by("-created_at", "-pk").first()
 
     @property
     def latest_payment_request(self):
 
         return self.payment_requests.order_by(
-            "-created_at"
+            "-created_at", "-pk"
         ).first()
 
     @property
@@ -2172,7 +2323,7 @@ class KaskaziMaintenanceBooking(models.Model):
             payment_request__booking=self,
             status="completed",
             verified_at__isnull=False,
-        ).order_by("-paid_at").first()
+        ).order_by("-paid_at", "-pk").first()
 
     @property
     def is_paid(self):
@@ -2180,6 +2331,7 @@ class KaskaziMaintenanceBooking(models.Model):
         payment = self.successful_payment
 
         if not payment:
+
             return False
 
         request = payment.payment_request
@@ -2187,14 +2339,8 @@ class KaskaziMaintenanceBooking(models.Model):
         return (
             self.payment_status == "paid"
             and request.status == "approved"
-            and request.external_worker_id
-                == self.external_worker_id
-            and request.external_quote_id
-                == self.external_quote_id
-            and request.amount == self.payable_amount
             and payment.amount == request.amount
             and payment.currency == request.currency
-            and payment.currency == self.currency
         )
 
     @property
@@ -2209,78 +2355,64 @@ class KaskaziMaintenanceBooking(models.Model):
     @property
     def can_request_payment(self):
 
-        if self.is_terminal:
-            return False
-
-        if self.status not in ["accepted", "assigned"]:
-            return False
-
-        if not self.has_selected_worker:
-            return False
-
-        if not self.has_accepted_quote:
-            return False
-
-        if self.successful_payment:
-            return False
-
-        if self.current_payment_request:
-            return False
-
-        if self.payment_status not in [
-            "unpaid",
-            "rejected",
-        ]:
-            return False
-
-        return True
+        return (
+            not self.is_terminal
+            and self.status in ["accepted", "assigned"]
+            and self.is_price_locked
+            and not self.successful_payment
+            and not self.current_payment_request
+            and self.payment_status in [
+                "unpaid",
+                "rejected",
+            ]
+        )
 
     @property
     def can_make_payment(self):
 
-        if self.is_terminal:
-            return False
+        if (
+            self.is_terminal
+            or self.status not in ["accepted", "assigned"]
+            or not self.is_price_locked
+            or self.successful_payment
+        ):
 
-        if self.status not in ["accepted", "assigned"]:
-            return False
-
-        if self.successful_payment:
             return False
 
         request = self.current_payment_request
 
-        if not request or request.status != "approved":
+        if not request:
+
             return False
 
-        if (
-            request.external_worker_id != self.external_worker_id
-            or request.external_quote_id != self.external_quote_id
-            or request.amount != self.payable_amount
-            or request.currency != self.currency
-        ):
-            return False
-
-        if request.payments.filter(
-            status__in=[
-                "initiated",
-                "pending",
-                "completed",
+        return (
+            request.status == "approved"
+            and request.matches_booking_price
+            and not request.payments.filter(
+                status__in=[
+                    "initiated",
+                    "pending",
+                    "completed",
+                ]
+            ).exists()
+            and self.payment_status in [
+                "approved",
+                "payment_failed",
             ]
-        ).exists():
-            return False
-
-        return self.payment_status in [
-            "approved",
-            "payment_failed",
-        ]
+        )
 
     @property
     def can_start_work(self):
 
+        payment = self.successful_payment
+
         return (
-            self.status == "assigned"
+            self.status in ["accepted", "assigned"]
             and self.has_selected_worker
+            and self.is_price_locked
             and self.is_paid
+            and payment is not None
+            and payment.payment_request.matches_booking_price
         )
 
     @property
@@ -2301,8 +2433,9 @@ class KaskaziMaintenanceBooking(models.Model):
     def __str__(self):
 
         return (
-            f"Kaskazi Booking {self.external_booking_id} "
-            f"- {self.status}"
+            f"Kaskazi Booking "
+            f"#{self.external_booking_id} "
+            f"({self.status})"
         )
 
 
@@ -6107,6 +6240,7 @@ class OffPlanUnitHandover(models.Model):
 
 
 
+
 class KaskaziPaymentRequest(models.Model):
 
     STATUS_CHOICES = [
@@ -6116,11 +6250,25 @@ class KaskaziPaymentRequest(models.Model):
         ("cancelled", "Cancelled"),
     ]
 
+    # =====================================================
+    # BOOKING
+    # =====================================================
+
     booking = models.ForeignKey(
         KaskaziMaintenanceBooking,
         on_delete=models.PROTECT,
         related_name="payment_requests",
     )
+
+    reference = models.UUIDField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    # =====================================================
+    # APPROVAL USERS
+    # =====================================================
 
     requested_by = models.ForeignKey(
         User,
@@ -6136,11 +6284,11 @@ class KaskaziPaymentRequest(models.Model):
         blank=True,
     )
 
-    external_worker_id = models.CharField(
-        max_length=255,
-    )
+    # =====================================================
+    # WORKER SNAPSHOT
+    # =====================================================
 
-    external_quote_id = models.CharField(
+    external_worker_id = models.CharField(
         max_length=255,
     )
 
@@ -6148,6 +6296,65 @@ class KaskaziPaymentRequest(models.Model):
         max_length=255,
         blank=True,
         default="",
+    )
+
+    profession_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    experience_level = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
+    experience_level_display = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    # =====================================================
+    # PLATFORM PRICING SNAPSHOT
+    # =====================================================
+
+    external_pricing_reference = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
+    # Legacy compatibility.
+    external_quote_id = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+    )
+
+    pricing_period = models.CharField(
+        max_length=20,
+        choices=[
+            ("day", "Daytime"),
+            ("night", "Nighttime"),
+        ],
+        blank=True,
+        default="",
+    )
+
+    base_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+
+    night_surcharge = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
     )
 
     amount = models.DecimalField(
@@ -6162,6 +6369,20 @@ class KaskaziPaymentRequest(models.Model):
         max_length=10,
         default="KES",
     )
+
+    pricing_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+    )
+
+    price_locked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =====================================================
+    # APPROVAL STATUS
+    # =====================================================
 
     status = models.CharField(
         max_length=30,
@@ -6194,31 +6415,116 @@ class KaskaziPaymentRequest(models.Model):
     )
 
     class Meta:
+
         ordering = ["-created_at"]
 
         constraints = [
             models.UniqueConstraint(
                 fields=["booking"],
                 condition=models.Q(
-                    status__in=["pending", "approved"]
+                    status__in=[
+                        "pending",
+                        "approved",
+                    ]
                 ),
                 name="unique_open_kaskazi_payment_request",
-            ),
+            )
         ]
+
+    # =====================================================
+    # PROPERTIES
+    # =====================================================
 
     @property
     def organization(self):
+
         return self.booking.organization
 
     @property
     def is_approved(self):
+
         return self.status == "approved"
 
+    @property
+    def is_rejected(self):
+
+        return self.status == "rejected"
+
+    @property
+    def is_pending(self):
+
+        return self.status == "pending"
+
+    @property
+    def matches_booking_price(self):
+
+        booking = self.booking
+
+        return (
+            booking.is_price_locked
+            and bool(self.external_pricing_reference)
+            and self.external_pricing_reference
+            == booking.external_pricing_reference
+            and self.external_worker_id
+            == booking.external_worker_id
+            and self.amount == booking.payable_amount
+            and self.currency == booking.currency
+            and self.price_locked_at
+            == booking.price_locked_at
+            and self.pricing_snapshot
+            == booking.pricing_snapshot
+        )
+
+    @property
+    def is_paid(self):
+
+        return self.payments.filter(
+            status="completed",
+            verified_at__isnull=False,
+            amount=self.amount,
+            currency=self.currency,
+        ).exists()
+
+    # =====================================================
+    # VALIDATION
+    # =====================================================
+
+    def clean(self):
+
+        super().clean()
+
+        if (
+            self.reviewed_by_id
+            and self.reviewed_by_id == self.requested_by_id
+        ):
+
+            raise ValidationError({
+                "reviewed_by": (
+                    "You cannot approve your own "
+                    "payment request."
+                )
+            })
+
+        if (
+            self._state.adding
+            and self.booking_id
+            and not self.matches_booking_price
+        ):
+
+            raise ValidationError({
+                "amount": (
+                    "Payment request pricing does "
+                    "not match the locked Kaskazi price."
+                )
+            })
+
     def __str__(self):
+
         return (
             f"Payment Request #{self.pk} - "
             f"{self.currency} {self.amount}"
         )
+
 
 
 

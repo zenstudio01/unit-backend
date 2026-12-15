@@ -4,7 +4,13 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from unit_app.services.kaskazi_service import ( KaskaziService, )
+from unit_app.services.kaskazi_service import KaskaziService, KaskaziServiceError
+from decimal import Decimal, InvalidOperation
+from django.utils.dateparse import parse_datetime
+from uuid import UUID
+
+# Append to unit_kaskazi_apis.py (uses its existing helpers/imports).
+from unit_app.models import MaintenanceStatusHistory
 
 
 
@@ -149,10 +155,7 @@ def kaskazi_services(
         )
 
     except Exception as error:
-        print(
-            "KASKAZI SERVICES ERROR:",
-            error
-        )
+        pass
 
         return JsonResponse(
             {
@@ -180,7 +183,7 @@ def book_kaskazi_worker(
         )
     )
 
-    print(f"Organization ID: {organization_id}")
+    pass
 
     service_code = str(
         request.data.get(
@@ -225,7 +228,7 @@ def book_kaskazi_worker(
     # =====================================================
 
     if not organization_id:
-        print( "organization_id is required.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -235,7 +238,7 @@ def book_kaskazi_worker(
         )
 
     if not service_code:
-        print("service_code is required.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -244,41 +247,12 @@ def book_kaskazi_worker(
             status=400,
         )
 
-    if budget_raw in [
-        None,
-        "",
-    ]: 
-        print("budget is required.")
-        return JsonResponse(
-            {
-                "message":
-                    "budget is required."
-            },
-            status=400,
-        )
-
-    try:
-        budget = Decimal(
-            str(
-                budget_raw
-            )
-        )
-
-        if not budget.is_finite() or budget <= 0 or budget > Decimal("9999999999.99") or budget != budget.quantize(Decimal("0.01")):
-            raise ValueError()
-
-    except Exception:
-        print("Enter a valid budget greater than zero.")
-        return JsonResponse(
-            {
-                "message":
-                    "Enter a valid budget greater than zero."
-            },
-            status=400,
-        )
+    experience_level = str(request.data.get("experience_level") or "").strip()
+    if experience_level not in {"", "beginner", "medium", "pro"}:
+        return payment_error("Invalid experience level.")
 
     if not scheduled_date:
-        print("scheduled_date is required.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -294,7 +268,7 @@ def book_kaskazi_worker(
     )
 
     if not parsed_date:
-        print("scheduled_date must use YYYY-MM-DD.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -304,7 +278,7 @@ def book_kaskazi_worker(
         )
 
     if not scheduled_time:
-        print("scheduled_time is required.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -320,7 +294,7 @@ def book_kaskazi_worker(
     )
 
     if not parsed_time:
-        print("scheduled_time must use HH:MM.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -345,7 +319,7 @@ def book_kaskazi_worker(
         scheduled_datetime <
         timezone.now()
     ):
-        print("Scheduled date and time cannot be in the past.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -409,7 +383,7 @@ def book_kaskazi_worker(
         existing_booking = None
 
     if existing_booking:
-        print("This maintenance request already has a Kaskazi booking.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -506,7 +480,7 @@ def book_kaskazi_worker(
     )
 
     if not property_location:
-        print("This property does not have a valid location.")
+        pass
         return JsonResponse(
             {
                 "message":
@@ -563,10 +537,7 @@ def book_kaskazi_worker(
         "priority":
             ticket.priority,
 
-        "budget":
-            str(
-                budget
-            ),
+        "experience_level": experience_level,
 
         "scheduled_date":
             scheduled_date,
@@ -650,21 +621,13 @@ def book_kaskazi_worker(
             notes,
     }
 
-    print(
-        "======================================"
-    )
+    pass
 
-    print(
-        "UNIT -> KASKAZI PAYLOAD:"
-    )
+    pass
 
-    print(
-        payload
-    )
+    pass
 
-    print(
-        "======================================"
-    )
+    pass
 
     # =====================================================
     # CREATE KASKAZI BOOKING
@@ -683,12 +646,7 @@ def book_kaskazi_worker(
 
     except Exception as error:
 
-        print(
-            "KASKAZI BOOKING ERROR:",
-            repr(
-                error
-            )
-        )
+        pass
 
         return JsonResponse(
             {
@@ -712,10 +670,7 @@ def book_kaskazi_worker(
         or {}
     )
 
-    print(
-        "KASKAZI BOOKING RESPONSE:",
-        booking_data
-    )
+    pass
 
     # =====================================================
     # EXTERNAL BOOKING ID
@@ -804,6 +759,11 @@ def book_kaskazi_worker(
 
     # Kaskazi may return separate
     # scheduled_date/scheduled_time instead.
+
+    if isinstance(scheduled_at, str):
+        scheduled_at = parse_datetime(scheduled_at)
+        if scheduled_at and timezone.is_naive(scheduled_at):
+            scheduled_at = timezone.make_aware(scheduled_at)
 
     if not scheduled_at:
 
@@ -933,11 +893,8 @@ def book_kaskazi_worker(
                     service_name=
                         service_name,
 
-                    status=
-                        booking_data.get(
-                            "status",
-                            "pending",
-                        ),
+                    status=map_booking_status(booking_data.get("status", "pending")),
+                    experience_level=experience_level,
 
                     scheduled_at=
                         scheduled_at,
@@ -1054,12 +1011,7 @@ def book_kaskazi_worker(
 
     except Exception as error:
 
-        print(
-            "SAVE KASKAZI BOOKING ERROR:",
-            repr(
-                error
-            )
-        )
+        pass
 
         return JsonResponse(
             {
@@ -1290,10 +1242,7 @@ def maintenance_kaskazi_applications(
         )
 
     except Exception as error:
-        print(
-            "KASKAZI APPLICATIONS ERROR:",
-            repr(error)
-        )
+        pass
 
         return JsonResponse(
             {
@@ -1330,14 +1279,43 @@ def payment_error(message, status=400):
 
 
 def payment_roles(user, organization_id):
+
     membership = OrganizationMembership.objects.filter(
-        user=user, organization_id=organization_id, is_active=True
+        user=user,
+        organization_id=organization_id,
+        is_active=True,
     ).first()
+
+    print("Membership:", membership)
+
     if not membership:
+        print("No active organization membership found.")
         return set()
-    return set(membership.roles.filter(
-        organization_id=organization_id, is_active=True
-    ).values_list("code", flat=True))
+
+    print("Primary role:", membership.primary_role)
+
+    print(
+        "Assigned roles:",
+        list(
+            membership.roles.values(
+                "id",
+                "code",
+                "organization_id",
+                "is_active",
+            )
+        ),
+    )
+
+    roles = set(
+        membership.roles.filter(
+            organization_id=organization_id,
+            is_active=True,
+        ).values_list("code", flat=True)
+    )
+
+    print("Resolved roles:", roles)
+
+    return roles
 
 
 def serialize_payment_request(item):
@@ -1348,6 +1326,8 @@ def serialize_payment_request(item):
         "ticket_id": item.booking.maintenance_ticket_id,
         "external_worker_id": item.external_worker_id,
         "external_quote_id": item.external_quote_id,
+        "reference": str(item.reference),
+        **pricing_fields(item),
         "worker_name": item.worker_name,
         "amount": str(item.amount),
         "currency": item.currency,
@@ -1367,6 +1347,8 @@ def booking_payment_fields(booking):
     return {
         "payment_status": booking.payment_status,
         "external_quote_id": booking.external_quote_id,
+        **pricing_fields(booking),
+        "is_price_locked": booking.is_price_locked,
         "currency": booking.currency,
         "payable_amount": str(booking.payable_amount) if booking.has_accepted_quote else None,
         "has_accepted_quote": booking.has_accepted_quote,
@@ -1380,11 +1362,7 @@ def booking_payment_fields(booking):
 
 
 def quote_matches(booking, item):
-    return (booking.has_accepted_quote and
-            booking.external_quote_id == item.external_quote_id and
-            booking.external_worker_id == item.external_worker_id and
-            booking.payable_amount == item.amount and
-            booking.currency == item.currency)
+    return item.matches_booking_price
 
 
 def payment_notification(user_id, booking, item, title, message):
@@ -1407,7 +1385,7 @@ def request_kaskazi_payment(request, booking_id):
     if existing and existing.requested_by_id == request.user.pk and quote_matches(booking, existing):
         return JsonResponse({"success": True, "payment_request": serialize_payment_request(existing)})
     if not booking.can_request_payment or booking.currency != "KES":
-        return payment_error("An accepted KES quotation and selected worker are required, with no open payment request.", 409)
+        return payment_error("A locked KES platform price and selected worker are required, with no open payment request.", 409)
     owners = [m.user_id for m in OrganizationMembership.objects.filter(
         organization_id=booking.organization_id, is_active=True
     ).filter(roles__organization_id=booking.organization_id, roles__code="organization_owner", roles__is_active=True).distinct() if m.user_id != request.user.pk]
@@ -1420,6 +1398,15 @@ def request_kaskazi_payment(request, booking_id):
         booking=booking, requested_by=request.user,
         external_worker_id=booking.external_worker_id,
         external_quote_id=booking.external_quote_id,
+        external_pricing_reference=booking.external_pricing_reference,
+        profession_name=booking.profession_name,
+        experience_level=booking.experience_level,
+        experience_level_display=booking.experience_level_display,
+        pricing_period=booking.pricing_period,
+        base_price=booking.base_price,
+        night_surcharge=booking.night_surcharge,
+        pricing_snapshot=booking.pricing_snapshot,
+        price_locked_at=booking.price_locked_at,
         worker_name=booking.worker_name or "", amount=booking.payable_amount,
         currency=booking.currency, request_note=note.strip(),
     )
@@ -1476,7 +1463,7 @@ def review_kaskazi_payment(request, request_id, decision):
     if item.status != "pending" or booking.payment_status != "awaiting_approval":
         return payment_error("This request is no longer pending.", 409)
     if booking.status not in {"accepted", "assigned"} or not quote_matches(booking, item):
-        return payment_error("The booking or quotation changed. Reconciliation is required.", 409)
+        return payment_error("The booking or platform price changed. Reconciliation is required.", 409)
     if item.payments.exists() or booking.successful_payment:
         return payment_error("A payment already exists.", 409)
     note = request.data.get("note", "")
@@ -1505,3 +1492,833 @@ def approve_kaskazi_payment(request, request_id):
 @permission_classes([IsAuthenticated])
 def reject_kaskazi_payment(request, request_id):
     return review_kaskazi_payment(request, request_id, "rejected")
+
+
+def map_booking_status(value):
+    return {'open': 'requested', 'pending': 'pending', 'accepted': 'assigned', 'ongoing': 'in_progress', 'awaiting_confirmation': 'awaiting_confirmation', 'completed': 'completed', 'cancelled': 'cancelled', 'rejected': 'failed'}.get(value, 'pending')
+
+
+def pricing_fields(item):
+    return {
+        'external_pricing_reference': item.external_pricing_reference,
+        'profession_name': item.profession_name,
+        'experience_level': item.experience_level,
+        'experience_level_display': item.experience_level_display,
+        'pricing_period': item.pricing_period,
+        'base_price': str(item.base_price) if item.base_price is not None else None,
+        'night_surcharge': str(item.night_surcharge),
+        'pricing': item.pricing_snapshot,
+        'price_locked_at': item.price_locked_at.isoformat() if item.price_locked_at else None,
+    }
+
+
+def parse_money(value):
+    amount = Decimal(str(value))
+    if not amount.is_finite() or abs(amount) > Decimal('9999999999.99') or amount != amount.quantize(Decimal('0.01')):
+        raise ValueError('Invalid money value.')
+    return amount
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def maintenance_kaskazi_select_worker(request, ticket_id):
+    organization_id = request.data.get('organization_id')
+    try:
+        organization_id = int(organization_id)
+        application_id = int(request.data.get('application_id'))
+        if min(organization_id, application_id) <= 0:
+            raise ValueError()
+    except (ValueError, TypeError):
+        return payment_error('Valid organization_id and application_id are required.')
+    if 'property_manager' not in payment_roles(request.user, organization_id):
+        return payment_error('Access denied.', 403)
+    booking = KaskaziMaintenanceBooking.objects.filter(maintenance_ticket_id=ticket_id, organization_id=organization_id, maintenance_ticket__organization_id=organization_id).first()
+    if not booking:
+        return payment_error('Booking not found.', 404)
+    if booking.is_price_locked:
+        if booking.external_application_id == str(application_id):
+            return JsonResponse({'success': True, 'booking': selection_response(booking)})
+        return payment_error('A worker and price are already locked.', 409)
+    if booking.status not in {'pending', 'requested'} or booking.payment_status != 'unpaid' or booking.payment_requests.exists():
+        return payment_error('Worker selection is unavailable.', 409)
+    try:
+        result = KaskaziService().select_worker(booking.external_booking_id, application_id)
+        data = result['booking']
+        pricing = data['pricing']
+        worker = data['worker']
+        if str(data['booking_id']) != booking.external_booking_id or data['is_price_locked'] is not True or data['status'] != 'accepted' or data['payment_status'] != 'pending':
+            raise ValueError('Unexpected booking state.')
+        reference = str(UUID(str(data['external_pricing_reference'])))
+        locked_at = parse_datetime(data['price_locked_at'])
+        amount = parse_money(pricing['total_amount'])
+        base = parse_money(pricing['base_price'])
+        surcharge = parse_money(pricing['night_surcharge'])
+        if not locked_at or timezone.is_naive(locked_at) or amount <= 0 or base <= 0 or base + surcharge != amount or parse_money(data['final_amount']) != amount or pricing['currency'] != 'KES' or data['currency'] != 'KES' or str(pricing['worker_id']) != str(worker['id']) or pricing['pricing_period'] not in {'day','night'} or pricing['experience_level'] not in {'beginner','medium','pro'}:
+            raise ValueError('Invalid locked price.')
+    except KaskaziServiceError as exc:
+        return payment_error(str(exc), exc.status_code)
+    except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError):
+        return payment_error('Invalid Kaskazi pricing response. Retry the same application to reconcile.', 502)
+    with transaction.atomic():
+        booking = KaskaziMaintenanceBooking.objects.select_for_update().get(pk=booking.pk)
+        if not 'property_manager' in payment_roles(request.user, organization_id):
+            return payment_error('Access denied.', 403)
+        if booking.is_price_locked:
+            if booking.external_pricing_reference == reference and booking.external_application_id == str(application_id):
+                return JsonResponse({'success': True, 'booking': selection_response(booking)})
+            return payment_error('Conflicting pricing snapshot. Reconciliation required.', 409)
+        if booking.status not in {'pending','requested'} or booking.payment_status != 'unpaid' or booking.payment_requests.exists():
+            return payment_error('Booking changed during selection. Reconciliation required.', 409)
+        booking.external_worker_id = str(worker['id'])
+        booking.external_application_id = str(application_id)
+        booking.worker_name = worker.get('name') or ''
+        booking.worker_phone = worker.get('phone_number') or ''
+        booking.worker_selected_by = request.user
+        booking.worker_selected_at = timezone.now()
+        booking.external_pricing_reference = reference
+        booking.external_pricing_id = str(pricing['pricing_id'])
+        booking.external_profession_id = str(pricing['profession_id'])
+        booking.profession_name = pricing['profession_name']
+        booking.experience_level = pricing['experience_level']
+        booking.experience_level_display = pricing['experience_level_display']
+        booking.pricing_period = pricing['pricing_period']
+        booking.base_price = base
+        booking.night_surcharge = surcharge
+        booking.quoted_amount = amount
+        booking.final_amount = amount
+        booking.currency = 'KES'
+        booking.pricing_snapshot = pricing
+        booking.price_locked_at = locked_at
+        booking.status = 'assigned'
+        booking.last_synced_at = timezone.now()
+        booking.save()
+        return JsonResponse({'success': True, 'booking': selection_response(booking)})
+
+
+def selection_response(booking):
+    return {**booking_payment_fields(booking), 'id': booking.pk, 'external_booking_id': booking.external_booking_id, 'external_worker_id': booking.external_worker_id, 'external_application_id': booking.external_application_id, 'worker_name': booking.worker_name, 'worker_phone': booking.worker_phone, 'status': booking.status, 'final_amount': str(booking.final_amount) if booking.final_amount is not None else None}
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def maintenance_kaskazi_verify_worker(request, ticket_id):
+    try:
+        org_id = int(request.data.get('organization_id'))
+        if org_id <= 0:
+            raise ValueError()
+        qr = str(UUID(str(request.data.get('qr_value', '')).strip()))
+    except (ValueError, TypeError, AttributeError):
+        return payment_error('Valid organization and booking QR token are required.')
+    if 'property_manager' not in payment_roles(request.user, org_id):
+        return payment_error('Access denied.', 403)
+    # Serialize arrival updates locally; remote call has a bounded timeout.
+    with transaction.atomic():
+        b = KaskaziMaintenanceBooking.objects.select_for_update().filter(
+            maintenance_ticket_id=ticket_id, organization_id=org_id,
+            maintenance_ticket__organization_id=org_id).first()
+        if not b:
+            return payment_error('Booking not found.', 404)
+        ticket = MaintenanceTicket.objects.select_for_update().get(pk=ticket_id)
+        if ticket.status not in {'published_to_kaskazi', 'assigned', 'in_progress'}:
+            return payment_error('Maintenance ticket cannot start work.', 409)
+        if not b.can_start_work and not (b.status == 'in_progress' and b.is_paid and b.is_price_locked):
+            return payment_error('Verified payment and eligible booking required.', 409)
+        try:
+            result = KaskaziService().verify_worker(b.external_booking_id, qr)
+            if result.get('qr_verified') is not True or result.get('job_status') != 'ongoing' or str(result['worker']['id']) != str(b.external_worker_id):
+                raise ValueError()
+            started = parse_datetime(result['qr_verified_at'])
+            if not started or timezone.is_naive(started):
+                raise ValueError()
+        except KaskaziServiceError as exc:
+            return payment_error(str(exc), exc.status_code)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return payment_error('Unexpected Kaskazi response. Retry the same QR to reconcile.', 502)
+        b.status = 'in_progress'
+        b.started_at = b.started_at or started
+        b.last_synced_at = timezone.now()
+        b.save(update_fields=['status','started_at','last_synced_at','updated_at'])
+        if ticket.status != 'in_progress':
+            previous = ticket.status
+            ticket.status = 'in_progress'
+            ticket.save(update_fields=['status','updated_at'])
+            MaintenanceStatusHistory.objects.create(maintenance_ticket=ticket, previous_status=previous, new_status='in_progress', changed_by=request.user, notes='Kaskazi worker arrival verified.')
+        return JsonResponse({'success': True, 'qr_verified': True, 'qr_verified_at': started.isoformat(), 'booking': selection_response(b)})
+
+
+
+
+
+
+from django.utils.dateparse import parse_datetime
+
+
+def serialize_kaskazi_progress(booking):
+    return {
+        **selection_response(booking),
+
+        "service_name": booking.service_name,
+
+        "scheduled_at": (
+            booking.scheduled_at.isoformat()
+            if booking.scheduled_at
+            else None
+        ),
+
+        "started_at": (
+            booking.started_at.isoformat()
+            if booking.started_at
+            else None
+        ),
+
+        "worker_completed_at": (
+            booking.worker_completed_at.isoformat()
+            if booking.worker_completed_at
+            else None
+        ),
+
+        "completion_confirmed_at": (
+            booking.completion_confirmed_at.isoformat()
+            if booking.completion_confirmed_at
+            else None
+        ),
+
+        "last_synced_at": (
+            booking.last_synced_at.isoformat()
+            if booking.last_synced_at
+            else None
+        ),
+    }
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def maintenance_kaskazi_sync_progress(
+    request,
+    ticket_id,
+):
+    try:
+        organization_id = int(
+            request.data.get("organization_id")
+        )
+
+        if organization_id <= 0:
+            raise ValueError()
+
+    except (ValueError, TypeError):
+        return payment_error(
+            "Valid organization_id is required."
+        )
+
+    if "property_manager" not in payment_roles(
+        request.user,
+        organization_id,
+    ):
+        return payment_error(
+            "Access denied.",
+            403,
+        )
+
+    booking = (
+        KaskaziMaintenanceBooking.objects
+        .filter(
+            maintenance_ticket_id=ticket_id,
+            organization_id=organization_id,
+            maintenance_ticket__organization_id=organization_id,
+        )
+        .first()
+    )
+
+    if not booking:
+        return payment_error(
+            "Kaskazi booking not found.",
+            404,
+        )
+
+    if not booking.external_booking_id:
+        return payment_error(
+            "External booking reference is missing.",
+            409,
+        )
+
+    if booking.status in [
+        "completed",
+        "cancelled",
+        "failed",
+    ]:
+        return payment_error(
+            "This booking is already closed.",
+            409,
+        )
+
+    # Save the current identity before the remote call.
+    local_booking_id = booking.id
+    external_booking_id = booking.external_booking_id
+    previous_updated_at = booking.updated_at
+
+    # Retrieve remote status outside the transaction.
+    try:
+        result = KaskaziService().get_booking(
+            external_booking_id
+        )
+
+    except KaskaziServiceError as exc:
+        return payment_error(
+            str(exc),
+            exc.status_code,
+        )
+
+    remote = result.get("booking") if isinstance(
+        result, dict
+    ) else None
+
+    if not isinstance(remote, dict):
+        return payment_error(
+            "Invalid Kaskazi booking response.",
+            502,
+        )
+
+    if str(remote.get("booking_id")) != str(
+        external_booking_id
+    ):
+        return payment_error(
+            "Kaskazi booking reference mismatch.",
+            409,
+        )
+
+    remote_status = remote.get("status")
+
+    if remote_status not in {
+        "open",
+        "pending",
+        "accepted",
+        "paid",
+        "ongoing",
+        "awaiting_confirmation",
+        "completed",
+        "cancelled",
+        "rejected",
+    }:
+        return payment_error(
+            "Unsupported Kaskazi job status.",
+            502,
+        )
+
+    with transaction.atomic():
+
+        booking = (
+            KaskaziMaintenanceBooking.objects
+            .select_for_update()
+            .filter(
+                id=local_booking_id,
+                organization_id=organization_id,
+                maintenance_ticket_id=ticket_id,
+            )
+            .first()
+        )
+
+        if not booking:
+            return payment_error(
+                "Booking not found.",
+                404,
+            )
+
+        if "property_manager" not in payment_roles(
+            request.user,
+            organization_id,
+        ):
+            return payment_error(
+                "Access denied.",
+                403,
+            )
+
+        if (
+            booking.updated_at != previous_updated_at
+            or str(booking.external_booking_id)
+            != str(external_booking_id)
+        ):
+            return payment_error(
+                "Booking changed during synchronization. "
+                "Refresh and try again.",
+                409,
+            )
+
+        if booking.status in {
+            "completed",
+            "cancelled",
+            "failed",
+        }:
+            return payment_error(
+                "Booking is already closed.",
+                409,
+            )
+
+        remote_worker = remote.get("worker") or {}
+
+        if not isinstance(remote_worker, dict):
+            return payment_error(
+                "Invalid worker information.",
+                502,
+            )
+
+        if booking.external_worker_id:
+
+            if str(remote_worker.get("id")) != str(
+                booking.external_worker_id
+            ):
+                return payment_error(
+                    "Assigned worker mismatch.",
+                    409,
+                )
+
+        if booking.is_price_locked:
+
+            if (
+                remote.get("is_price_locked") is not True
+                or str(
+                    remote.get(
+                        "external_pricing_reference"
+                    )
+                ) != str(
+                    booking.external_pricing_reference
+                )
+            ):
+                return payment_error(
+                    "Locked pricing reference mismatch.",
+                    409,
+                )
+
+            try:
+                amount_matches = (
+                    parse_money(
+                        remote.get("final_amount")
+                    ) == booking.final_amount
+                )
+
+            except (
+                ValueError,
+                TypeError,
+                InvalidOperation,
+            ):
+                amount_matches = False
+
+            if (
+                not amount_matches
+                or remote.get("currency")
+                != booking.currency
+            ):
+                return payment_error(
+                    "Locked payment amount mismatch.",
+                    409,
+                )
+
+        # A remote paid flag is not sufficient to
+        # create a verified UNIT payment.
+        if remote_status in {
+            "paid",
+            "ongoing",
+            "awaiting_confirmation",
+            "completed",
+        }:
+
+            if (
+                not booking.is_paid
+                or not booking.is_price_locked
+                or not booking.external_worker_id
+                or remote.get("payment_status") != "paid"
+            ):
+                return payment_error(
+                    "Verified payment and locked pricing "
+                    "are required.",
+                    409,
+                )
+
+        # Do not bypass arrival verification.
+        if remote_status == "ongoing":
+
+            if (
+                booking.status != "in_progress"
+                or not booking.started_at
+            ):
+                return payment_error(
+                    "Worker arrival must be verified "
+                    "or reconciled before tracking work.",
+                    409,
+                )
+
+        elif remote_status == "awaiting_confirmation":
+
+            if booking.status not in {
+                "in_progress",
+                "awaiting_confirmation",
+            } or not booking.started_at:
+                return payment_error(
+                    "Invalid completion transition.",
+                    409,
+                )
+
+            raw_completed_at = remote.get(
+                "worker_completed_at"
+            )
+
+            try:
+                completed_at = (
+                    parse_datetime(raw_completed_at)
+                    if isinstance(raw_completed_at, str)
+                    else None
+                )
+
+            except (ValueError, TypeError):
+                completed_at = None
+
+            if (
+                not completed_at
+                or timezone.is_naive(completed_at)
+                or completed_at < booking.started_at
+            ):
+                return payment_error(
+                    "Valid worker completion timestamp "
+                    "is required.",
+                    409,
+                )
+
+            booking.status = "awaiting_confirmation"
+
+            booking.worker_completed_at = (
+                booking.worker_completed_at
+                or completed_at
+            )
+
+        elif remote_status in {
+            "completed",
+            "cancelled",
+            "rejected",
+        }:
+            # These transitions require their own
+            # completion/cancellation workflows.
+            return payment_error(
+                "Remote job requires completion or "
+                "cancellation reconciliation.",
+                409,
+            )
+
+        elif booking.status in {
+            "in_progress",
+            "awaiting_confirmation",
+        }:
+            return payment_error(
+                "Remote status conflicts with saved "
+                "maintenance progress.",
+                409,
+            )
+
+        booking.last_synced_at = timezone.now()
+
+        booking.save(
+            update_fields=[
+                "status",
+                "worker_completed_at",
+                "last_synced_at",
+                "updated_at",
+            ]
+        )
+
+        return JsonResponse({
+            "success": True,
+            "remote_status": remote_status,
+            "booking": serialize_kaskazi_progress(
+                booking
+            ),
+        })
+
+
+
+
+
+
+from django.utils.dateparse import parse_datetime
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def maintenance_kaskazi_confirm_completion(
+    request,
+    ticket_id,
+):
+
+    try:
+        organization_id = int(
+            request.data.get("organization_id")
+        )
+
+        if organization_id <= 0:
+            raise ValueError()
+
+    except (TypeError, ValueError):
+        return payment_error(
+            "Invalid organization_id."
+        )
+
+    if "property_manager" not in payment_roles(
+        request.user,
+        organization_id,
+    ):
+        return payment_error(
+            "Property manager access required.",
+            403,
+        )
+
+    if request.data.get("inspection_confirmed") is not True:
+        return payment_error(
+            "Maintenance inspection must be confirmed."
+        )
+
+    note = request.data.get("note", "")
+
+    if not isinstance(note, str) or len(note) > 2000:
+        return payment_error(
+            "Invalid completion note."
+        )
+
+    booking = (
+        KaskaziMaintenanceBooking.objects
+        .filter(
+            maintenance_ticket_id=ticket_id,
+            organization_id=organization_id,
+            maintenance_ticket__organization_id=organization_id,
+        )
+        .first()
+    )
+
+    if not booking:
+        return payment_error(
+            "Kaskazi booking not found.",
+            404,
+        )
+
+    if booking.status == "completed":
+
+        return JsonResponse({
+            "success": True,
+            "message": "Maintenance already completed.",
+            "booking": serialize_kaskazi_progress(
+                booking
+            ),
+        })
+
+    if (
+        booking.status != "awaiting_confirmation"
+        or not booking.can_confirm_completion
+        or not booking.is_paid
+        or not booking.is_price_locked
+        or not booking.started_at
+        or not booking.worker_completed_at
+        or not booking.external_booking_id
+    ):
+        return payment_error(
+            "Booking is not eligible for completion.",
+            409,
+        )
+
+    local_booking_id = booking.id
+    external_booking_id = booking.external_booking_id
+    previous_updated_at = booking.updated_at
+
+    # Remote confirmation is idempotent.
+    # Do not hold a database lock during HTTP calls.
+    try:
+
+        result = KaskaziService().confirm_completion(
+            booking_id=external_booking_id,
+            organization_id=organization_id,
+            note=note.strip(),
+        )
+
+    except KaskaziServiceError as exc:
+
+        return payment_error(
+            str(exc),
+            exc.status_code,
+        )
+
+    if (
+        not isinstance(result, dict)
+        or result.get("success") is not True
+        or result.get("status") != "completed"
+        or result.get("payment_status") != "paid"
+        or result.get("earnings_released") is not True
+        or str(result.get("booking_id"))
+        != str(external_booking_id)
+        or str(result.get("organization_id"))
+        != str(organization_id)
+    ):
+        return payment_error(
+            "Remote completion could not be verified.",
+            502,
+        )
+
+    try:
+
+        completed_at = parse_datetime(
+            result["completion_confirmed_at"]
+        )
+
+        worker_completed_at = parse_datetime(
+            result["worker_completed_at"]
+        )
+
+        released_at = parse_datetime(
+            result["earnings_released_at"]
+        )
+
+        remote_amount = parse_money(
+            result["amount"]
+        )
+
+    except (
+        KeyError,
+        ValueError,
+        TypeError,
+        InvalidOperation,
+    ):
+        return payment_error(
+            "Invalid remote completion response.",
+            502,
+        )
+
+    if (
+        not completed_at
+        or not worker_completed_at
+        or not released_at
+        or timezone.is_naive(completed_at)
+        or timezone.is_naive(worker_completed_at)
+        or timezone.is_naive(released_at)
+        or completed_at < worker_completed_at
+        or released_at < completed_at
+    ):
+        return payment_error(
+            "Invalid completion timestamps.",
+            502,
+        )
+
+    with transaction.atomic():
+
+        booking = (
+            KaskaziMaintenanceBooking.objects
+            .select_for_update()
+            .filter(
+                pk=local_booking_id,
+                organization_id=organization_id,
+                maintenance_ticket_id=ticket_id,
+            )
+            .first()
+        )
+
+        if not booking:
+            return payment_error(
+                "Booking not found.",
+                404,
+            )
+
+        if "property_manager" not in payment_roles(
+            request.user,
+            organization_id,
+        ):
+            return payment_error(
+                "Access denied.",
+                403,
+            )
+
+        if (
+            str(booking.external_booking_id)
+            != str(external_booking_id)
+            or str(result.get("worker_id"))
+            != str(booking.external_worker_id)
+            or str(result.get("pricing_reference"))
+            != str(booking.external_pricing_reference)
+            or remote_amount != booking.final_amount
+            or result.get("currency") != booking.currency
+        ):
+            return payment_error(
+                "Remote booking identity or pricing mismatch.",
+                409,
+            )
+
+        if booking.status == "completed":
+
+            return JsonResponse({
+                "success": True,
+                "booking": serialize_kaskazi_progress(
+                    booking
+                ),
+            })
+
+        if (
+            booking.updated_at != previous_updated_at
+            or booking.status != "awaiting_confirmation"
+            or not booking.is_paid
+            or not booking.can_confirm_completion
+            or worker_completed_at
+            != booking.worker_completed_at
+        ):
+            return payment_error(
+                "Booking changed during confirmation. "
+                "Refresh and retry to reconcile.",
+                409,
+            )
+
+        ticket = (
+            MaintenanceTicket.objects
+            .select_for_update()
+            .get(
+                pk=ticket_id,
+                organization_id=organization_id,
+            )
+        )
+
+        booking.status = "completed"
+        booking.completed_at = completed_at
+        booking.completion_confirmed_at = completed_at
+        booking.last_synced_at = timezone.now()
+
+        metadata = dict(booking.metadata or {})
+
+        metadata["completion"] = {
+            "confirmed_by": request.user.id,
+            "note": result.get("completion_note", ""),
+            "confirmed_at": completed_at.isoformat(),
+            "earnings_released": True,
+            "earnings_released_at": released_at.isoformat(),
+        }
+
+        booking.metadata = metadata
+
+        booking.save(
+            update_fields=[
+                "status",
+                "completed_at",
+                "completion_confirmed_at",
+                "last_synced_at",
+                "metadata",
+                "updated_at",
+            ]
+        )
+
+        ticket.status = "completed"
+
+        ticket.save(
+            update_fields=[
+                "status",
+                "updated_at",
+            ]
+        )
+
+        return JsonResponse({
+            "success": True,
+            "message": (
+                "Maintenance completion confirmed."
+            ),
+            "booking": serialize_kaskazi_progress(
+                booking
+            ),
+        })

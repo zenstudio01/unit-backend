@@ -2824,6 +2824,3 @@ def tenant_maintenance_detail(
 
 # END OF APIS FOR TENANTS SCREENS
 
-
-
-

@@ -37,6 +37,10 @@ from .api_views.record_manual_payment import *
 from .api_views.lease import *
 from .api_views.invoice import *
 from .api_views.prop_profile import *
+from .api_views.kaskazi_payments import *
+from .api_views.kaskazi_completion import *
+from unit_app.api_views.tenant_directory import *
+from unit_app.api_views.invoice_directory import *
 
 # property manager
 from .api_views.property_manager_apis.property_expense_api import *
@@ -285,6 +289,15 @@ urlpatterns = [
     path("kaskazi/payment-requests/<int:request_id>/approve/", approve_kaskazi_payment, name="approve_kaskazi_payment"),
     path("kaskazi/payment-requests/<int:request_id>/reject/", reject_kaskazi_payment, name="reject_kaskazi_payment"),
 
+    # Select Kaskazi worker
+    path("maintenance/<int:ticket_id>/kaskazi/select-worker/", maintenance_kaskazi_select_worker, name="maintenance_kaskazi_select_worker"),
+    path("maintenance/<int:ticket_id>/kaskazi/verify-worker/", maintenance_kaskazi_verify_worker, name="maintenance_kaskazi_verify_worker"),
+
+    path("maintenance/<int:ticket_id>/kaskazi/sync-progress/", maintenance_kaskazi_sync_progress, name="maintenance_kaskazi_sync_progress"),
+    path("maintenance/<int:ticket_id>/kaskazi/confirm-completion/", maintenance_kaskazi_confirm_completion, name="maintenance_kaskazi_confirm_completion"),
+    path("kaskazi/maintenance-expenses/", kaskazi_maintenance_expenses, name="kaskazi_maintenance_expenses"),
+
+
 
     # prop messages
     path("prop/maintenance/<int:ticket_id>/kaskazi/messages/", maintenance_kaskazi_messages, name="maintenance_kaskazi_messages"),
@@ -316,6 +329,14 @@ urlpatterns = [
     path("invoices/create/", create_invoice, name="create_invoice"),
     path("invoices/", get_invoices, name="get_invoices"),
     path("invoices/<int:invoice_id>/", invoice_details, name="invoice_details"),
+
+    # invoice directory
+    path("invoice-directory/", invoice_directory, name="invoice_directory"),
+    path("invoice-directory/<int:invoice_id>/", invoice_directory_detail, name="invoice_directory_detail"),
+
+    # tenants for property manager
+    path("tenant-directory/", tenant_directory, name="tenant_directory"),
+    path("tenant-directory/<int:tenant_id>/", tenant_directory_detail, name="tenant_directory_detail"),
 
 
     # ==========================================
@@ -552,6 +573,22 @@ urlpatterns = [
     path("admin/settings/", admin_platform_settings),
     path("admin/settings/profile/", admin_settings_profile),
     path("admin/settings/change-password/", admin_settings_change_password),
+
+
+
+
+    # =====================================================
+    # KASKAZI MAINTENANCE PAYMENTS
+    # =====================================================
+
+    path("kaskazi/payment-requests/<int:request_id>/pay/", initialize_kaskazi_payment, name="initialize_kaskazi_payment"),
+    path("kaskazi/payments/<int:payment_id>/verify/", verify_kaskazi_payment, name="verify_kaskazi_payment"),
+    path("kaskazi/payments/", kaskazi_payment_history, name="kaskazi_payment_history"),
+    path("kaskazi/maintenance-expenses/", kaskazi_maintenance_expenses, name="kaskazi_maintenance_expenses"),
+
+    path("kaskazi/bookings/<int:booking_id>/completion/", kaskazi_completion_status, name="kaskazi_completion_status"),
+    path("kaskazi/bookings/<int:booking_id>/confirm-completion/", confirm_kaskazi_completion, name="confirm_kaskazi_completion"),
+
 
 
 
