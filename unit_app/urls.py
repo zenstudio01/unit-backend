@@ -339,6 +339,10 @@ urlpatterns = [
     path("tenant-directory/<int:tenant_id>/", tenant_directory_detail, name="tenant_directory_detail"),
 
 
+    path("maintenance/<int:ticket_id>/kaskazi/", maintenance_kaskazi_booking, name="maintenance_kaskazi_booking"),
+    path("maintenance/<int:ticket_id>/kaskazi/applications/",maintenance_kaskazi_applications, name="maintenance_kaskazi_applications_v2"),
+
+
     # ==========================================
     # project manager module
     # ==========================================
