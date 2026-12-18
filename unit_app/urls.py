@@ -579,6 +579,17 @@ urlpatterns = [
     path("admin/settings/profile/", admin_settings_profile),
     path("admin/settings/change-password/", admin_settings_change_password),
 
+    # subscriptions and pages management
+    path("admin/subscription-stats/", admin_subscription_stats, name="admin-subscription-stats"),
+    path("admin/plans/", admin_plans, name="admin-plans"),
+    path("admin/plans/<int:plan_id>/", admin_plan_detail, name="admin-plan-detail"),
+    path("admin/subscription-organizations/", admin_subscription_organizations, name="admin-subscription-organizations"),
+    path("admin/subscriptions/", admin_subscriptions, name="admin-subscriptions"),
+    path("admin/subscriptions/<int:subscription_id>/", admin_subscription_detail, name="admin-subscription-detail"),
+    path("admin/subscriptions/<int:subscription_id>/actions/", admin_subscription_action, name="admin-subscription-action"),
+    path("admin/subscription-payments/", admin_subscription_payments, name="admin-subscription-payments"),
+    path("admin/subscription-payments/<int:payment_id>/", admin_subscription_payment_detail, name="admin-subscription-payment-detail"),
+
 
 
 
