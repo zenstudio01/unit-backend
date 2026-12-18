@@ -415,8 +415,9 @@ def create_organization(request):
             # TRIAL SUBSCRIPTION
             # =================================================
 
-            create_trial_subscription(
-                organization
+            subscription = create_trial_subscription(
+                organization=organization,
+                requested_role=requested_role,
             )
 
             # =================================================

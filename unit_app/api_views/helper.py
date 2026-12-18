@@ -8,6 +8,7 @@ from django.utils import timezone
 from unit_app.models import User, SubscriptionPackage, OrganizationSubscription, Organization, OrganizationMembership
 from django.http import JsonResponse
 from django.utils import timezone
+from django.db import transaction
 
 
 
@@ -87,52 +88,127 @@ def upload_maintenance_image(
 
 
 # helper function for creating trial subscription
-
+@transaction.atomic
 def create_trial_subscription(
     organization,
+    requested_role=None,
 ):
+    # =====================================================
+    # DETERMINE PACKAGE TYPE
+    # =====================================================
+
+    if requested_role == "project_manager":
+        package_type = "project_management"
+
+    elif requested_role in [
+        "property_manager",
+        "landlord",
+    ]:
+        package_type = "property_management"
+
+    elif organization.organization_type in [
+        "developer",
+        "contractor",
+        "consultancy",
+    ]:
+        package_type = "project_management"
+
+    else:
+        package_type = "property_management"
+
+    # =====================================================
+    # DEFAULT TRIAL PACKAGES
+    # =====================================================
+
+    package_codes = {
+        "property_management": "property_professional",
+        "project_management": "project_professional",
+    }
+
+    package_code = package_codes[package_type]
+
+    # =====================================================
+    # CHECK EXISTING SUBSCRIPTION
+    # =====================================================
+
+    existing_subscription = (
+        OrganizationSubscription.objects
+        .filter(
+            organization=organization,
+            package_type=package_type,
+        )
+        .first()
+    )
+
+    if existing_subscription:
+        return existing_subscription
+
+    # =====================================================
+    # GET SUBSCRIPTION PACKAGE
+    # =====================================================
+
     package = (
         SubscriptionPackage.objects
         .filter(
-            code="growth",
+            code=package_code,
+            package_type=package_type,
             is_active=True,
+            is_custom_pricing=False,
         )
         .first()
     )
 
     if not package:
         raise ValueError(
-            "Growth subscription package has not been configured."
+            f"Default trial subscription package "
+            f"'{package_code}' has not been configured."
         )
 
-    now = (
-        timezone.now()
-    )
+    # =====================================================
+    # TRIAL PERIOD
+    # =====================================================
 
-    return (
+    now = timezone.now()
+
+    trial_end = now + timedelta(days=30)
+
+    # =====================================================
+    # CREATE TRIAL SUBSCRIPTION
+    # =====================================================
+
+    subscription = (
         OrganizationSubscription.objects.create(
-            organization=
-                organization,
+            organization=organization,
 
-            package=
-                package,
+            package=package,
 
-            status=
-                "trial",
+            package_type=package_type,
 
-            billing_cycle=
-                "monthly",
+            status="trial",
 
-            trial_start=
-                now,
+            billing_cycle="monthly",
 
-            trial_end=
-                now +
-                timedelta(
-                    days=30
-                ),
+            trial_start=now,
+
+            trial_end=trial_end,
+
+            current_period_start=now,
+
+            current_period_end=trial_end,
+
+            auto_renew=False,
         )
     )
+
+    print(
+        f"TRIAL SUBSCRIPTION CREATED: "
+        f"{organization.name} | "
+        f"{package.name} | "
+        f"{package_type} | "
+        f"Expires: {trial_end}"
+    )
+
+    return subscription
 
 
 
