@@ -574,7 +574,7 @@ def resend_verification_email(request):
     )
 
     verification_link = (
-        "https://unit-backend-lof1.onrender.com/"
+        "https://unit-backend-production.up.railway.app/"
         f"verify_email?token={token}"
     )
 
@@ -731,7 +731,7 @@ def request_reset(request):
     user.save(update_fields=["reset_token"])
 
     reset_link = (
-        "https://unit-backend-lof1.onrender.com/"
+        "https://unit-backend-production.up.railway.app/"
         f"reset_password?token={token}"
     )
 

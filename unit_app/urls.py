@@ -125,6 +125,7 @@ urlpatterns = [
     path('auth/reset_password/', reset_password, name='reset_password'),
     path('auth/auth_check/', auth_check, name='auth_check'),
     path('auth/verify_otp/', verify_otp, name='verify_otp'),
+    path('auth/resend_otp/', resend_verification_email, name='resend_verification_email'),
 
     # profile
     path('profile/complete_profile/', complete_profile, name='complete_profile'),
